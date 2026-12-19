@@ -64,6 +64,9 @@ export function SozlukShell({
   const [nick, setNick] = useState("");
   const [bio, setBio] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authNoticeKey, setAuthNoticeKey] = useState<
+    "errors.requestNotVerified" | "errors.operationFailed" | null
+  >(null);
 
   const [newTitle, setNewTitle] = useState("");
   const [newChannel, setNewChannel] = useState("gundem");
@@ -76,6 +79,21 @@ export function SozlukShell({
     const params = new URLSearchParams(window.location.search);
     if (params.get("onboarding") === "1") {
       setOnboardingOpen(true);
+    }
+    const errCode = params.get("auth_error");
+    if (errCode) {
+      const verificationErrors = new Set([
+        "oauth",
+        "state",
+        "email",
+        "link_conflict",
+        "email_taken",
+      ]);
+      setAuthNoticeKey(
+        verificationErrors.has(errCode)
+          ? "errors.requestNotVerified"
+          : "errors.operationFailed",
+      );
     }
   }, [viewer]);
 
@@ -93,8 +111,13 @@ export function SozlukShell({
       try {
         const res = await fetch(`/api/sozluk/search?q=${encodeURIComponent(q)}`);
         if (!res.ok || seq !== searchSeq.current) return;
-        const data = (await res.json()) as { topics: SozlukSidebarTopic[] };
+        const data = (await res.json().catch(() => null)) as {
+          topics?: SozlukSidebarTopic[];
+        } | null;
+        if (seq !== searchSeq.current || !data?.topics) return;
         setSearchResults(data.topics);
+      } catch {
+        if (seq === searchSeq.current) setSearchResults([]);
       } finally {
         if (seq === searchSeq.current) setSearchLoading(false);
       }
@@ -140,36 +163,52 @@ export function SozlukShell({
   }
 
   async function handleRandomTopic() {
-    const res = await fetch("/api/sozluk/random");
-    if (res.ok) {
-      const data = (await res.json()) as { slug: string | null };
+    try {
+      const res = await fetch("/api/sozluk/random");
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => ({}))) as { slug?: string | null };
       if (data.slug) {
         router.push(sozlukHref(`/${data.slug}`, isSubdomain));
       }
+    } catch {
+      setAuthNoticeKey("errors.operationFailed");
     }
   }
 
   async function handleOnboardingSubmit(e: React.FormEvent) {
     e.preventDefault();
     setAuthError(null);
-    const res = await fetch("/api/sozluk/auth/google/complete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ nick, bio }),
-    });
-    const data = (await res.json()) as { error?: string };
-    if (!res.ok) {
-      setAuthError(data.error ?? t("errors.operationFailed"));
-      return;
+    try {
+      const res = await fetch("/api/sozluk/auth/google/complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nick, bio }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setAuthError(data.error ?? t("errors.operationFailed"));
+        return;
+      }
+      setOnboardingOpen(false);
+      setAuthNoticeKey(null);
+      router.replace(sozlukHref("/", isSubdomain));
+      router.refresh();
+    } catch {
+      setAuthError(t("errors.operationFailed"));
     }
-    setOnboardingOpen(false);
-    router.replace(sozlukHref("/", isSubdomain));
-    router.refresh();
   }
 
   async function handleLogout() {
-    await fetch("/api/sozluk/auth/logout", { method: "POST" });
-    router.refresh();
+    try {
+      const res = await fetch("/api/sozluk/auth/logout", { method: "POST" });
+      if (!res.ok) {
+        setAuthNoticeKey("errors.operationFailed");
+        return;
+      }
+      router.refresh();
+    } catch {
+      setAuthNoticeKey("errors.operationFailed");
+    }
   }
 
   async function handleCreateTopic(e: React.FormEvent) {
@@ -187,7 +226,7 @@ export function SozlukShell({
           content: newContent,
         }),
       });
-      const data = (await res.json()) as {
+      const data = (await res.json().catch(() => ({}))) as {
         error?: string;
         topic?: { slug: string };
       };
@@ -200,6 +239,8 @@ export function SozlukShell({
       setNewContent("");
       router.push(sozlukHref(`/${data.topic.slug}`, isSubdomain));
       router.refresh();
+    } catch {
+      setTopicError(t("errors.operationFailed"));
     } finally {
       setTopicSubmitting(false);
     }
@@ -220,6 +261,7 @@ export function SozlukShell({
             <input
               type="search"
               className="sozluk-search-input"
+              maxLength={80}
               placeholder={t("sozluk.searchPlaceholder")}
               aria-label={t("sozluk.searchPlaceholder")}
               value={searchQuery}
@@ -388,7 +430,21 @@ export function SozlukShell({
           )}
         </aside>
 
-        <main id="main-content" className="sozluk-main">{children}</main>
+        <main id="main-content" className="sozluk-main">
+          {authNoticeKey && !viewer && (
+            <div className="sozluk-error" role="alert">
+              <span>{t(authNoticeKey)}</span>{" "}
+              <button
+                type="button"
+                className="sozluk-link-btn"
+                onClick={() => setAuthNoticeKey(null)}
+              >
+                {t("common.closeDialog")}
+              </button>
+            </div>
+          )}
+          {children}
+        </main>
       </div>
 
       {onboardingOpen && !viewer && (

@@ -48,13 +48,15 @@ export function SozlukEntryComposer({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ topicSlug, content }),
       });
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
         setError(data.error ?? t("errors.operationFailed"));
         return;
       }
       setContent("");
       router.refresh();
+    } catch {
+      setError(t("errors.operationFailed"));
     } finally {
       setSubmitting(false);
     }

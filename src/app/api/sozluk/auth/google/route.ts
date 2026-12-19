@@ -5,13 +5,14 @@ import {
   SOZLUK_OAUTH_STATE_COOKIE,
   sozlukCookieOptions,
 } from "../../../../../modules/sozluk/application/sozluk-auth-service.ts";
-import { isHttpsRequest } from "../../../../../modules/sozluk/application/sozluk-http.ts";
+import {
+  isHttpsRequest,
+  resolveSozlukOrigin,
+} from "../../../../../modules/sozluk/application/sozluk-http.ts";
 
 function getGoogleCallbackUrl(request: Request): string {
-  const url = new URL(request.url);
-  const host = request.headers.get("host") ?? url.host;
-  const proto = isHttpsRequest(request) ? "https" : "http";
-  return `${proto}://${host}/api/sozluk/auth/google/callback`;
+  const { origin } = resolveSozlukOrigin(request);
+  return `${origin}/api/sozluk/auth/google/callback`;
 }
 
 export async function GET(request: Request) {

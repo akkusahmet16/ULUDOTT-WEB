@@ -11,8 +11,8 @@ import {
 } from "../domain/validation.ts";
 import {
   findActiveAuthorSession,
+  findAuthorByEmail,
   findAuthorByGoogleSub,
-  findAuthorByIdentifier,
   findAuthorByNick,
   insertAuthor,
   insertAuthorSession,
@@ -34,6 +34,16 @@ export function sozlukCookieOptions(isHttps: boolean, maxAgeSeconds?: number) {
     sameSite: "lax" as const,
     path: "/",
     maxAge: maxAgeSeconds ?? Math.floor(SESSION_TTL_MS / 1000),
+  };
+}
+
+export function sozlukClearCookieOptions(isHttps: boolean) {
+  return {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: "lax" as const,
+    path: "/",
+    maxAge: 0,
   };
 }
 
@@ -73,7 +83,9 @@ export function verifyGoogleOnboardingToken(
   token: string | undefined,
 ): GoogleOnboardingClaims | null {
   if (!token) return null;
-  const [payloadB64, sig] = token.split(".");
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [payloadB64, sig] = parts;
   if (!payloadB64 || !sig) return null;
   const expected = signPayload(payloadB64);
   const a = Buffer.from(sig);
@@ -82,11 +94,25 @@ export function verifyGoogleOnboardingToken(
   try {
     const parsed = JSON.parse(
       Buffer.from(payloadB64, "base64url").toString("utf8"),
-    ) as GoogleOnboardingClaims;
-    if (!parsed.sub || !parsed.email || parsed.exp <= Date.now()) {
+    ) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    const claims = parsed as Partial<GoogleOnboardingClaims>;
+    if (
+      typeof claims.sub !== "string" ||
+      claims.sub.length === 0 ||
+      typeof claims.email !== "string" ||
+      claims.email.length === 0 ||
+      typeof claims.exp !== "number" ||
+      !Number.isFinite(claims.exp) ||
+      claims.exp <= Date.now()
+    ) {
       return null;
     }
-    return parsed;
+    return {
+      sub: claims.sub,
+      email: claims.email,
+      exp: claims.exp,
+    };
   } catch {
     return null;
   }
@@ -104,9 +130,20 @@ export async function authenticateWithGoogleProfile(profile: {
   return withTransaction(async (tx) => {
     let author = await findAuthorByGoogleSub(tx, profile.sub);
     if (!author) {
-      const byEmail = await findAuthorByIdentifier(tx, normalizedEmail);
+      const byEmail = await findAuthorByEmail(tx, normalizedEmail);
       if (byEmail) {
-        await linkAuthorGoogleSub(tx, byEmail.id, profile.sub);
+        if (byEmail.status === "banned") {
+          throw new Error("SOZLUK_ACCOUNT_BANNED");
+        }
+        if (byEmail.googleSub && byEmail.googleSub !== profile.sub) {
+          throw new Error("SOZLUK_GOOGLE_LINK_CONFLICT");
+        }
+        if (!byEmail.googleSub) {
+          const linked = await linkAuthorGoogleSub(tx, byEmail.id, profile.sub);
+          if (!linked) {
+            throw new Error("SOZLUK_GOOGLE_LINK_CONFLICT");
+          }
+        }
         author = { ...byEmail, googleSub: profile.sub };
       }
     }
@@ -145,13 +182,14 @@ export async function completeGoogleOnboarding(
 ) {
   const input = googleOnboardingSchema.parse(raw);
   const normalizedNick = normalizeSozlukNick(input.nick);
+  const normalizedEmail = claims.email.trim().toLowerCase();
 
   return withTransaction(async (tx) => {
     const existingNick = await findAuthorByNick(tx, normalizedNick);
     if (existingNick) {
       throw new Error("SOZLUK_NICK_TAKEN");
     }
-    const existingEmail = await findAuthorByIdentifier(tx, claims.email);
+    const existingEmail = await findAuthorByEmail(tx, normalizedEmail);
     if (existingEmail) {
       throw new Error("SOZLUK_EMAIL_TAKEN");
     }
@@ -159,11 +197,11 @@ export async function completeGoogleOnboarding(
     const author = await insertAuthor(tx, {
       nick: input.nick.trim(),
       normalizedNick,
-      email: claims.email,
+      email: normalizedEmail,
       googleSub: claims.sub,
       passwordHash: null,
       bio: input.bio ?? "",
-      rank: "yazar",
+      rank: "caylak",
     });
 
     const token = randomToken();
@@ -186,22 +224,70 @@ export async function completeGoogleOnboarding(
   });
 }
 
+const SESSION_CACHE_TTL_MS = 10_000;
+const SESSION_CACHE_MAX = 500;
 const sessionCache = new Map<
   string,
   { author: SozlukSessionAuthor; expiresAt: number }
 >();
 
+function pruneAndSetSessionCache(
+  hash: string,
+  entry: { author: SozlukSessionAuthor; expiresAt: number },
+  now: number,
+) {
+  sessionCache.delete(hash);
+  if (sessionCache.size >= SESSION_CACHE_MAX) {
+    for (const [key, value] of sessionCache) {
+      if (value.expiresAt <= now) {
+        sessionCache.delete(key);
+      }
+    }
+  }
+  while (sessionCache.size >= SESSION_CACHE_MAX) {
+    const oldestKey = sessionCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    sessionCache.delete(oldestKey);
+  }
+  sessionCache.set(hash, entry);
+}
+
+export function invalidateSozlukSessionCacheByTokenHash(hash: string) {
+  sessionCache.delete(hash);
+}
+
+export function invalidateSozlukSessionCacheByAuthor(authorId: string) {
+  for (const [key, value] of sessionCache) {
+    if (value.author.id === authorId) {
+      sessionCache.delete(key);
+    }
+  }
+}
+
+export function clearSozlukSessionCache() {
+  sessionCache.clear();
+}
+
 export async function resolveSozlukSession(
   token: string | undefined,
+  opts?: { bypassCache?: boolean },
 ): Promise<SozlukSessionAuthor | null> {
   if (!token || !/^[A-Za-z0-9_-]{32,64}$/.test(token)) {
     return null;
   }
   const hash = tokenHash(token);
   const now = Date.now();
-  const cached = sessionCache.get(hash);
-  if (cached && cached.expiresAt > now) {
-    return cached.author;
+  if (!opts?.bypassCache) {
+    const cached = sessionCache.get(hash);
+    if (cached) {
+      if (cached.expiresAt > now) {
+        // Refresh LRU recency.
+        sessionCache.delete(hash);
+        sessionCache.set(hash, cached);
+        return cached.author;
+      }
+      sessionCache.delete(hash);
+    }
   }
 
   const db = getSozlukDatabase();
@@ -215,7 +301,7 @@ export async function resolveSozlukSession(
     return null;
   }
   if (row.author.status === "banned") {
-    sessionCache.delete(hash);
+    invalidateSozlukSessionCacheByAuthor(row.author.id);
     return null;
   }
 
@@ -226,17 +312,21 @@ export async function resolveSozlukSession(
     status: row.author.status,
     bio: row.author.bio,
   };
-  sessionCache.set(hash, {
-    author,
-    expiresAt: Math.min(now + 60_000, row.session.expiresAt.getTime()),
-  });
+  pruneAndSetSessionCache(
+    hash,
+    {
+      author,
+      expiresAt: Math.min(now + SESSION_CACHE_TTL_MS, row.session.expiresAt.getTime()),
+    },
+    now,
+  );
   return author;
 }
 
 export async function logoutSozlukSession(token: string | undefined) {
   if (!token || !/^[A-Za-z0-9_-]{32,64}$/.test(token)) return;
   const hash = tokenHash(token);
-  sessionCache.delete(hash);
+  invalidateSozlukSessionCacheByTokenHash(hash);
   const db = getSozlukDatabase();
   await revokeAuthorSessionByTokenHash(db, hash);
 }

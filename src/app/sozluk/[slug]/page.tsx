@@ -87,7 +87,12 @@ export default async function SozlukTopicPage({
   const t = getTranslator(locale);
   const filter =
     query.a === "sukela" ? "sukela" : query.a === "today" ? "today" : "all";
-  const page = Number.parseInt(query.p ?? "1", 10) || 1;
+  const rawPage = query.p ?? "1";
+  const parsedPage = /^\d+$/.test(rawPage) ? Number.parseInt(rawPage, 10) : 1;
+  const page =
+    Number.isFinite(parsedPage) && parsedPage >= 1
+      ? Math.min(parsedPage, 500)
+      : 1;
 
   const data = await getSozlukTopicPage(slug, {
     filter,

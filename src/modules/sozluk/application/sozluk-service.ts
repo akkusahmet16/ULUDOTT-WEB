@@ -1,4 +1,6 @@
 import "server-only";
+import { randomInt } from "node:crypto";
+import { z } from "zod";
 import { getSozlukDatabase } from "../../../lib/database/client.ts";
 import {
   withSozlukTransaction,
@@ -25,9 +27,9 @@ import {
   findAuthorByNick,
   findChannelBySlug,
   findEntryById,
+  findTopicById,
   findTopicByNormalizedTitle,
   findTopicBySlug,
-  getRandomTopicSlug,
   getViewerEntryStates,
   insertEntry,
   insertEntryReport,
@@ -35,7 +37,9 @@ import {
   listAuthorEntriesAndStats,
   listLeftFrameTopics,
   listPopularStreamEntries,
+  listRandomTopicSlugPool,
   listTopicEntries,
+  MAX_SEARCH_QUERY_LENGTH,
   searchTopicsByQuery,
   softDeleteEntryRecord,
   toggleEntryFavorite,
@@ -45,6 +49,19 @@ import {
 import type { SozlukSessionAuthor } from "./sozluk-auth-service.ts";
 
 const PAGE_SIZE = 10;
+const MAX_TOPIC_PAGE = 500;
+const uuidSchema = z.uuid();
+
+function assertAuthorActive(author: SozlukSessionAuthor) {
+  if (author.status === "banned") throw new Error("SOZLUK_ACCOUNT_BANNED");
+  if (author.status !== "active") throw new Error("SOZLUK_AUTHOR_MUTED");
+}
+
+function assertEntryUuid(entryId: string): string {
+  const parsed = uuidSchema.safeParse(entryId);
+  if (!parsed.success) throw new Error("SOZLUK_INVALID_ID");
+  return parsed.data;
+}
 
 let cachedChannels: Awaited<ReturnType<typeof listActiveChannels>> | null = null;
 let defaultChannelsEnsured = false;
@@ -75,29 +92,76 @@ const sidebarTopicsCache = new Map<string, SidebarCacheEntry>();
  */
 const READ_CACHE_TTL_MS = 60_000;
 const READ_CACHE_MAX = 500;
+const SEARCH_CACHE_TTL_MS = 30_000;
+const SEARCH_CACHE_MAX = 100;
+const VIEWER_CACHE_TTL_MS = 30_000;
+const VIEWER_CACHE_MAX = 200;
+
 let dataVersion = 0;
-const readCache = new Map<string, { version: number; at: number; value: Promise<unknown> }>();
+
+interface CacheEntry {
+  version: number;
+  at: number;
+  value: Promise<unknown>;
+}
+
+function createBoundedLruCache(maxEntries: number, ttlMs: number) {
+  const map = new Map<string, CacheEntry>();
+
+  function getOrLoad<T>(key: string, loader: () => Promise<T>): Promise<T> {
+    const now = Date.now();
+    const hit = map.get(key);
+    if (hit) {
+      if (hit.version === dataVersion && now - hit.at < ttlMs) {
+        map.delete(key);
+        map.set(key, hit);
+        return hit.value as Promise<T>;
+      }
+      map.delete(key);
+    }
+
+    if (map.size >= maxEntries) {
+      for (const [k, entry] of map) {
+        if (entry.version !== dataVersion || now - entry.at >= ttlMs) {
+          map.delete(k);
+        }
+      }
+    }
+    while (map.size >= maxEntries) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+
+    const version = dataVersion;
+    const value = loader().catch((error: unknown) => {
+      map.delete(key);
+      throw error;
+    });
+    map.set(key, { version, at: now, value });
+    return value;
+  }
+
+  return {
+    getOrLoad,
+    clear: () => map.clear(),
+  };
+}
+
+const readCache = createBoundedLruCache(READ_CACHE_MAX, READ_CACHE_TTL_MS);
+const searchCache = createBoundedLruCache(SEARCH_CACHE_MAX, SEARCH_CACHE_TTL_MS);
+const viewerStateCache = createBoundedLruCache(VIEWER_CACHE_MAX, VIEWER_CACHE_TTL_MS);
 
 function cachedRead<T>(key: string, loader: () => Promise<T>): Promise<T> {
-  const now = Date.now();
-  const hit = readCache.get(key);
-  if (hit && hit.version === dataVersion && now - hit.at < READ_CACHE_TTL_MS) {
-    return hit.value as Promise<T>;
-  }
-  if (readCache.size >= READ_CACHE_MAX) readCache.clear();
-  const version = dataVersion;
-  const value = loader().catch((error: unknown) => {
-    readCache.delete(key);
-    throw error;
-  });
-  readCache.set(key, { version, at: now, value });
-  return value;
+  return readCache.getOrLoad(key, loader);
 }
 
 export function invalidateSidebarCache() {
   sidebarTopicsCache.clear();
   dataVersion += 1;
   readCache.clear();
+  searchCache.clear();
+  viewerStateCache.clear();
 }
 
 /** Yazma işlemi: commit sonrası tüm okuma önbelleğini geçersiz kılar. */
@@ -116,8 +180,9 @@ function loadViewerState(viewerAuthorId: string | undefined, entryIds: string[])
   if (!viewerAuthorId || entryIds.length === 0) {
     return Promise.resolve(EMPTY_VIEWER_STATE());
   }
-  return cachedRead(`viewer:${viewerAuthorId}:${entryIds.join(",")}`, () =>
-    getViewerEntryStates(getSozlukDatabase(), viewerAuthorId, entryIds),
+  return viewerStateCache.getOrLoad(
+    `viewer:${viewerAuthorId}:${entryIds.join(",")}`,
+    () => getViewerEntryStates(getSozlukDatabase(), viewerAuthorId, entryIds),
   );
 }
 
@@ -201,7 +266,10 @@ export async function getSozlukTopicPage(
   const activeTopic = found.topic;
   const activeChannel = found.channel;
 
-  const page = Math.max(1, opts.page);
+  const page = Math.min(
+    Math.max(1, Number.isFinite(opts.page) ? Math.trunc(opts.page) : 1),
+    MAX_TOPIC_PAGE,
+  );
   const { total, rows } = await cachedRead(
     `topic-entries:${activeTopic.id}:${opts.filter}:${page}`,
     () =>
@@ -234,7 +302,9 @@ export async function getSozlukAuthorPage(
   nick: string,
   viewerAuthorId?: string,
 ) {
-  const normalized = normalizeSozlukNick(decodeURIComponent(nick));
+  if (!nick || nick.length > 64) return null;
+  const normalized = normalizeSozlukNick(nick);
+  if (!normalized) return null;
   const loaded = await cachedRead(`author:${normalized}`, async () => {
     const db = getSozlukDatabase();
     const found = await findAuthorByNick(db, normalized);
@@ -268,7 +338,7 @@ export async function createSozlukTopicWithEntry(
   author: SozlukSessionAuthor,
   raw: CreateTopicInput,
 ) {
-  if (author.status !== "active") throw new Error("SOZLUK_AUTHOR_MUTED");
+  assertAuthorActive(author);
   const input = createTopicSchema.parse(raw);
   const title = input.title.trim().replace(/\s+/g, " ");
   const normalizedTitle = normalizeSozlukTitle(title);
@@ -314,7 +384,7 @@ export async function createSozlukEntry(
   author: SozlukSessionAuthor,
   raw: CreateEntryInput,
 ) {
-  if (author.status !== "active") throw new Error("SOZLUK_AUTHOR_MUTED");
+  assertAuthorActive(author);
   const input = createEntrySchema.parse(raw);
 
   return withTransaction(async (tx) => {
@@ -338,9 +408,11 @@ export async function updateSozlukEntry(
   entryId: string,
   rawContent: string,
 ) {
+  assertAuthorActive(author);
+  const validId = assertEntryUuid(entryId);
   const input = updateEntrySchema.parse({ content: rawContent });
   return withTransaction(async (tx) => {
-    const existing = await findEntryById(tx, entryId);
+    const existing = await findEntryById(tx, validId);
     if (!existing || existing.status === "deleted") {
       throw new Error("SOZLUK_ENTRY_NOT_FOUND");
     }
@@ -348,7 +420,11 @@ export async function updateSozlukEntry(
     if (existing.authorId !== author.id && !isMod) {
       throw new Error("SOZLUK_FORBIDDEN");
     }
-    return updateEntryContent(tx, entryId, input.content.trim());
+    const topic = await findTopicById(tx, existing.topicId);
+    if (topic?.isLocked) {
+      throw new Error("SOZLUK_TOPIC_LOCKED");
+    }
+    return updateEntryContent(tx, validId, input.content.trim());
   });
 }
 
@@ -356,8 +432,9 @@ export async function deleteSozlukEntry(
   author: SozlukSessionAuthor,
   entryId: string,
 ) {
+  const validId = assertEntryUuid(entryId);
   return withTransaction(async (tx) => {
-    const existing = await findEntryById(tx, entryId);
+    const existing = await findEntryById(tx, validId);
     if (!existing || existing.status === "deleted") {
       throw new Error("SOZLUK_ENTRY_NOT_FOUND");
     }
@@ -365,7 +442,11 @@ export async function deleteSozlukEntry(
     if (existing.authorId !== author.id && !isMod) {
       throw new Error("SOZLUK_FORBIDDEN");
     }
-    return softDeleteEntryRecord(tx, entryId, existing);
+    const deleted = await softDeleteEntryRecord(tx, validId);
+    if (!deleted) {
+      throw new Error("SOZLUK_ENTRY_NOT_FOUND");
+    }
+    return deleted;
   });
 }
 
@@ -374,13 +455,18 @@ export async function voteSozlukEntry(
   entryId: string,
   rawValue: number,
 ) {
+  assertAuthorActive(author);
+  const validId = assertEntryUuid(entryId);
   const { value } = voteEntrySchema.parse({ value: rawValue });
   return withTransaction(async (tx) => {
-    const existing = await findEntryById(tx, entryId);
+    const existing = await findEntryById(tx, validId);
     if (!existing || existing.status !== "published") {
       throw new Error("SOZLUK_ENTRY_NOT_FOUND");
     }
-    return upsertEntryVote(tx, entryId, author.id, value);
+    if (existing.authorId === author.id) {
+      throw new Error("SOZLUK_SELF_VOTE_FORBIDDEN");
+    }
+    return upsertEntryVote(tx, validId, author.id, value);
   });
 }
 
@@ -388,12 +474,14 @@ export async function favoriteSozlukEntry(
   author: SozlukSessionAuthor,
   entryId: string,
 ) {
+  assertAuthorActive(author);
+  const validId = assertEntryUuid(entryId);
   return withTransaction(async (tx) => {
-    const existing = await findEntryById(tx, entryId);
+    const existing = await findEntryById(tx, validId);
     if (!existing || existing.status !== "published") {
       throw new Error("SOZLUK_ENTRY_NOT_FOUND");
     }
-    return toggleEntryFavorite(tx, entryId, author.id);
+    return toggleEntryFavorite(tx, validId, author.id);
   });
 }
 
@@ -402,14 +490,16 @@ export async function reportSozlukEntry(
   entryId: string,
   raw: ReportEntryInput,
 ) {
+  assertAuthorActive(author);
+  const validId = assertEntryUuid(entryId);
   const input = reportEntrySchema.parse(raw);
   return withTransaction(async (tx) => {
-    const existing = await findEntryById(tx, entryId);
+    const existing = await findEntryById(tx, validId);
     if (!existing || existing.status === "deleted") {
       throw new Error("SOZLUK_ENTRY_NOT_FOUND");
     }
     return insertEntryReport(tx, {
-      entryId,
+      entryId: validId,
       reporterAuthorId: author.id,
       reason: input.reason,
       note: input.note ?? "",
@@ -418,12 +508,18 @@ export async function reportSozlukEntry(
 }
 
 export async function searchSozlukTopics(query: string) {
-  const normalized = query.trim().toLocaleLowerCase("tr");
-  return cachedRead(`search:${normalized}`, () =>
-    searchTopicsByQuery(getSozlukDatabase(), query, 15),
+  const trimmed = query.trim().slice(0, MAX_SEARCH_QUERY_LENGTH);
+  if (trimmed.length < 2) return [];
+  const normalized = trimmed.toLocaleLowerCase("tr");
+  return searchCache.getOrLoad(`search:${normalized}`, () =>
+    searchTopicsByQuery(getSozlukDatabase(), trimmed, 15),
   );
 }
 
 export async function getSozlukRandomSlug() {
-  return getRandomTopicSlug(getSozlukDatabase());
+  const pool = await cachedRead("random-topic-pool", () =>
+    listRandomTopicSlugPool(getSozlukDatabase(), 200),
+  );
+  if (pool.length === 0) return null;
+  return pool[randomInt(pool.length)] ?? null;
 }

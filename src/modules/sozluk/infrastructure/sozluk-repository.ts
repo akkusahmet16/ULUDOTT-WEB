@@ -1,5 +1,6 @@
 import "server-only";
-import { and, desc, eq, gte, ilike, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { randomInt } from "node:crypto";
+import { and, desc, eq, gte, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import {
   sozlukAuthors,
   sozlukChannels,
@@ -63,6 +64,18 @@ export async function findAuthorByNick(tx: DbClient, normalizedNick: string) {
   return row ?? null;
 }
 
+export async function findAuthorByEmail(
+  tx: DbClient,
+  normalizedEmail: string,
+) {
+  const [row] = await tx
+    .select()
+    .from(sozlukAuthors)
+    .where(eq(sozlukAuthors.email, normalizedEmail))
+    .limit(1);
+  return row ?? null;
+}
+
 export async function findAuthorByIdentifier(
   tx: DbClient,
   normalizedIdentifier: string,
@@ -93,11 +106,13 @@ export async function linkAuthorGoogleSub(
   tx: DbClient,
   authorId: string,
   googleSub: string,
-) {
-  await tx
+): Promise<boolean> {
+  const [updated] = await tx
     .update(sozlukAuthors)
     .set({ googleSub })
-    .where(eq(sozlukAuthors.id, authorId));
+    .where(and(eq(sozlukAuthors.id, authorId), isNull(sozlukAuthors.googleSub)))
+    .returning({ id: sozlukAuthors.id });
+  return Boolean(updated);
 }
 
 export async function insertAuthor(
@@ -121,7 +136,7 @@ export async function insertAuthor(
       googleSub: input.googleSub ?? null,
       passwordHash: input.passwordHash ?? null,
       bio: input.bio,
-      rank: input.rank ?? "yazar",
+      rank: input.rank ?? "caylak",
     })
     .returning();
   return row!;
@@ -200,9 +215,10 @@ export async function listLeftFrameTopics(
       .from(sozlukChannels)
       .where(eq(sozlukChannels.slug, opts.channelSlug))
       .limit(1);
-    if (channel) {
-      conditions.push(eq(sozlukTopics.channelId, channel.id));
+    if (!channel) {
+      return [];
     }
+    conditions.push(eq(sozlukTopics.channelId, channel.id));
   }
 
   return tx
@@ -227,13 +243,22 @@ export async function listLeftFrameTopics(
     .limit(limit);
 }
 
+export const MAX_SEARCH_QUERY_LENGTH = 80;
+export const MAX_SEARCH_RESULTS = 25;
+
+export function escapeLikePattern(raw: string): string {
+  return raw.replace(/[\\%_]/g, "\\$&");
+}
+
 export async function searchTopicsByQuery(
   tx: DbClient,
   query: string,
   limit = 15,
 ) {
-  const escaped = query.trim();
-  if (!escaped) return [];
+  const trimmed = query.trim().slice(0, MAX_SEARCH_QUERY_LENGTH);
+  if (!trimmed) return [];
+  const safeLimit = Math.min(Math.max(1, Math.trunc(limit)), MAX_SEARCH_RESULTS);
+  const pattern = `%${escapeLikePattern(trimmed)}%`;
   return tx
     .select({
       id: sozlukTopics.id,
@@ -245,21 +270,45 @@ export async function searchTopicsByQuery(
     .where(
       and(
         isNull(sozlukTopics.mergedIntoTopicId),
-        ilike(sozlukTopics.title, `%${escaped}%`),
+        sql`${sozlukTopics.title} ILIKE ${pattern} ESCAPE '\\'`,
       ),
     )
     .orderBy(desc(sozlukTopics.entryCount), desc(sozlukTopics.lastEntryAt))
-    .limit(limit);
+    .limit(safeLimit);
+}
+
+export async function listRandomTopicSlugPool(
+  tx: DbClient,
+  limit = 200,
+): Promise<string[]> {
+  const safeLimit = Math.min(Math.max(1, Math.trunc(limit)), 500);
+  const rows = await tx
+    .select({ slug: sozlukTopics.slug })
+    .from(sozlukTopics)
+    .where(
+      and(
+        isNull(sozlukTopics.mergedIntoTopicId),
+        sql`${sozlukTopics.entryCount} > 0`,
+      ),
+    )
+    .orderBy(desc(sozlukTopics.lastEntryAt))
+    .limit(safeLimit);
+  return rows.map((row) => row.slug);
 }
 
 export async function getRandomTopicSlug(tx: DbClient): Promise<string | null> {
+  const pool = await listRandomTopicSlugPool(tx, 200);
+  if (pool.length === 0) return null;
+  return pool[randomInt(pool.length)] ?? null;
+}
+
+export async function findTopicById(tx: DbClient, topicId: string) {
   const [row] = await tx
-    .select({ slug: sozlukTopics.slug })
+    .select()
     .from(sozlukTopics)
-    .where(isNull(sozlukTopics.mergedIntoTopicId))
-    .orderBy(sql`random()`)
+    .where(eq(sozlukTopics.id, topicId))
     .limit(1);
-  return row?.slug ?? null;
+  return row ?? null;
 }
 
 export async function findTopicBySlug(tx: DbClient, slug: string) {
@@ -489,6 +538,16 @@ export async function findEntryById(tx: DbClient, entryId: string) {
   return row ?? null;
 }
 
+export async function findEntryByIdForUpdate(tx: DbClient, entryId: string) {
+  const [row] = await tx
+    .select()
+    .from(sozlukEntries)
+    .where(eq(sozlukEntries.id, entryId))
+    .for("update")
+    .limit(1);
+  return row ?? null;
+}
+
 export async function updateEntryContent(
   tx: DbClient,
   entryId: string,
@@ -497,7 +556,7 @@ export async function updateEntryContent(
   const [row] = await tx
     .update(sozlukEntries)
     .set({ content, editedAt: new Date() })
-    .where(eq(sozlukEntries.id, entryId))
+    .where(and(eq(sozlukEntries.id, entryId), ne(sozlukEntries.status, "deleted")))
     .returning();
   return row ?? null;
 }
@@ -505,37 +564,34 @@ export async function updateEntryContent(
 export async function softDeleteEntryRecord(
   tx: DbClient,
   entryId: string,
-  existingEntry?: { id: string; topicId: string; status: string } | null,
 ) {
-  const target =
-    existingEntry ??
-    (
-      await tx
-        .select({
-          id: sozlukEntries.id,
-          topicId: sozlukEntries.topicId,
-          status: sozlukEntries.status,
-        })
-        .from(sozlukEntries)
-        .where(and(eq(sozlukEntries.id, entryId), ne(sozlukEntries.status, "deleted")))
-        .limit(1)
-    )[0];
-  if (!target || target.status === "deleted") return null;
+  const [locked] = await tx
+    .select({
+      id: sozlukEntries.id,
+      topicId: sozlukEntries.topicId,
+      status: sozlukEntries.status,
+    })
+    .from(sozlukEntries)
+    .where(and(eq(sozlukEntries.id, entryId), ne(sozlukEntries.status, "deleted")))
+    .for("update")
+    .limit(1);
+  if (!locked) return null;
 
-  await Promise.all([
-    tx
-      .update(sozlukEntries)
-      .set({ status: "deleted" })
-      .where(eq(sozlukEntries.id, entryId)),
-    target.status === "published"
-      ? tx
-          .update(sozlukTopics)
-          .set({ entryCount: sql`GREATEST(${sozlukTopics.entryCount} - 1, 0)` })
-          .where(eq(sozlukTopics.id, target.topicId))
-      : Promise.resolve(),
-  ]);
+  const [updated] = await tx
+    .update(sozlukEntries)
+    .set({ status: "deleted" })
+    .where(and(eq(sozlukEntries.id, entryId), ne(sozlukEntries.status, "deleted")))
+    .returning({ id: sozlukEntries.id });
+  if (!updated) return null;
 
-  return target;
+  if (locked.status === "published") {
+    await tx
+      .update(sozlukTopics)
+      .set({ entryCount: sql`GREATEST(${sozlukTopics.entryCount} - 1, 0)` })
+      .where(eq(sozlukTopics.id, locked.topicId));
+  }
+
+  return locked;
 }
 
 export async function upsertEntryVote(
@@ -544,8 +600,53 @@ export async function upsertEntryVote(
   authorId: string,
   nextValue: -1 | 0 | 1,
 ) {
+  const lockedEntry = await findEntryByIdForUpdate(tx, entryId);
+  if (!lockedEntry || lockedEntry.status !== "published") {
+    throw new Error("SOZLUK_ENTRY_NOT_FOUND");
+  }
+
+  if (nextValue === 0) {
+    const [deleted] = await tx
+      .delete(sozlukEntryVotes)
+      .where(
+        and(
+          eq(sozlukEntryVotes.entryId, entryId),
+          eq(sozlukEntryVotes.authorId, authorId),
+        ),
+      )
+      .returning({ value: sozlukEntryVotes.value });
+
+    if (!deleted) {
+      return {
+        upvotes: lockedEntry.upvotes,
+        downvotes: lockedEntry.downvotes,
+        userVote: 0 as const,
+      };
+    }
+
+    const upDelta = deleted.value === 1 ? -1 : 0;
+    const downDelta = deleted.value === -1 ? -1 : 0;
+    const [updated] = await tx
+      .update(sozlukEntries)
+      .set({
+        upvotes: sql`GREATEST(${sozlukEntries.upvotes} + ${upDelta}, 0)`,
+        downvotes: sql`GREATEST(${sozlukEntries.downvotes} + ${downDelta}, 0)`,
+      })
+      .where(eq(sozlukEntries.id, entryId))
+      .returning({
+        upvotes: sozlukEntries.upvotes,
+        downvotes: sozlukEntries.downvotes,
+      });
+
+    return {
+      upvotes: updated?.upvotes ?? 0,
+      downvotes: updated?.downvotes ?? 0,
+      userVote: 0 as const,
+    };
+  }
+
   const [existing] = await tx
-    .select()
+    .select({ value: sozlukEntryVotes.value })
     .from(sozlukEntryVotes)
     .where(
       and(
@@ -557,13 +658,20 @@ export async function upsertEntryVote(
 
   const prev = existing?.value ?? 0;
   if (prev === nextValue) {
-    const entry = await findEntryById(tx, entryId);
     return {
-      upvotes: entry?.upvotes ?? 0,
-      downvotes: entry?.downvotes ?? 0,
+      upvotes: lockedEntry.upvotes,
+      downvotes: lockedEntry.downvotes,
       userVote: prev as -1 | 0 | 1,
     };
   }
+
+  await tx
+    .insert(sozlukEntryVotes)
+    .values({ entryId, authorId, value: nextValue })
+    .onConflictDoUpdate({
+      target: [sozlukEntryVotes.entryId, sozlukEntryVotes.authorId],
+      set: { value: nextValue },
+    });
 
   let upDelta = 0;
   let downDelta = 0;
@@ -571,25 +679,6 @@ export async function upsertEntryVote(
   if (prev === -1) downDelta -= 1;
   if (nextValue === 1) upDelta += 1;
   if (nextValue === -1) downDelta += 1;
-
-  if (nextValue === 0 && existing) {
-    await tx
-      .delete(sozlukEntryVotes)
-      .where(
-        and(
-          eq(sozlukEntryVotes.entryId, entryId),
-          eq(sozlukEntryVotes.authorId, authorId),
-        ),
-      );
-  } else if (nextValue !== 0) {
-    await tx
-      .insert(sozlukEntryVotes)
-      .values({ entryId, authorId, value: nextValue })
-      .onConflictDoUpdate({
-        target: [sozlukEntryVotes.entryId, sozlukEntryVotes.authorId],
-        set: { value: nextValue },
-      });
-  }
 
   const [updated] = await tx
     .update(sozlukEntries)
@@ -615,26 +704,39 @@ export async function toggleEntryFavorite(
   entryId: string,
   authorId: string,
 ) {
-  const [existing] = await tx
-    .select()
-    .from(sozlukEntryFavorites)
+  const lockedEntry = await findEntryByIdForUpdate(tx, entryId);
+  if (!lockedEntry || lockedEntry.status !== "published") {
+    throw new Error("SOZLUK_ENTRY_NOT_FOUND");
+  }
+
+  const [inserted] = await tx
+    .insert(sozlukEntryFavorites)
+    .values({ entryId, authorId })
+    .onConflictDoNothing({
+      target: [sozlukEntryFavorites.entryId, sozlukEntryFavorites.authorId],
+    })
+    .returning({ entryId: sozlukEntryFavorites.entryId });
+
+  if (inserted) {
+    const [updated] = await tx
+      .update(sozlukEntries)
+      .set({ favoritesCount: sql`${sozlukEntries.favoritesCount} + 1` })
+      .where(eq(sozlukEntries.id, entryId))
+      .returning({ favoritesCount: sozlukEntries.favoritesCount });
+    return { favorited: true, favoritesCount: updated?.favoritesCount ?? 0 };
+  }
+
+  const [deleted] = await tx
+    .delete(sozlukEntryFavorites)
     .where(
       and(
         eq(sozlukEntryFavorites.entryId, entryId),
         eq(sozlukEntryFavorites.authorId, authorId),
       ),
     )
-    .limit(1);
+    .returning({ entryId: sozlukEntryFavorites.entryId });
 
-  if (existing) {
-    await tx
-      .delete(sozlukEntryFavorites)
-      .where(
-        and(
-          eq(sozlukEntryFavorites.entryId, entryId),
-          eq(sozlukEntryFavorites.authorId, authorId),
-        ),
-      );
+  if (deleted) {
     const [updated] = await tx
       .update(sozlukEntries)
       .set({
@@ -645,13 +747,7 @@ export async function toggleEntryFavorite(
     return { favorited: false, favoritesCount: updated?.favoritesCount ?? 0 };
   }
 
-  await tx.insert(sozlukEntryFavorites).values({ entryId, authorId });
-  const [updated] = await tx
-    .update(sozlukEntries)
-    .set({ favoritesCount: sql`${sozlukEntries.favoritesCount} + 1` })
-    .where(eq(sozlukEntries.id, entryId))
-    .returning({ favoritesCount: sozlukEntries.favoritesCount });
-  return { favorited: true, favoritesCount: updated?.favoritesCount ?? 0 };
+  return { favorited: false, favoritesCount: lockedEntry.favoritesCount };
 }
 
 export async function insertEntryReport(
@@ -662,7 +758,28 @@ export async function insertEntryReport(
     reason: SozlukReportReason;
     note: string;
   },
-) {
+): Promise<{ id: string; duplicate: boolean }> {
+  const lockedEntry = await findEntryByIdForUpdate(tx, input.entryId);
+  if (!lockedEntry || lockedEntry.status === "deleted") {
+    throw new Error("SOZLUK_ENTRY_NOT_FOUND");
+  }
+
+  const [existing] = await tx
+    .select({ id: sozlukReports.id })
+    .from(sozlukReports)
+    .where(
+      and(
+        eq(sozlukReports.entryId, input.entryId),
+        eq(sozlukReports.reporterAuthorId, input.reporterAuthorId),
+        eq(sozlukReports.status, "open"),
+      ),
+    )
+    .limit(1);
+
+  if (existing) {
+    return { id: existing.id, duplicate: true };
+  }
+
   const [row] = await tx
     .insert(sozlukReports)
     .values({
@@ -671,8 +788,8 @@ export async function insertEntryReport(
       reason: input.reason,
       note: input.note,
     })
-    .returning();
-  return row!;
+    .returning({ id: sozlukReports.id });
+  return { id: row!.id, duplicate: false };
 }
 
 export async function listAuthorEntriesAndStats(tx: DbClient, authorId: string) {

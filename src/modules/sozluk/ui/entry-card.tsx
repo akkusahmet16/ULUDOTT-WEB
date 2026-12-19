@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useLocale, useTranslator } from "../../../i18n/client.tsx";
 import { formatDate } from "../../../i18n/format.ts";
 import { SozlukMarkupRenderer } from "./markup-renderer.tsx";
@@ -54,27 +54,44 @@ export function SozlukEntryCard({
   const [draft, setDraft] = useState(item.content);
   const [content, setContent] = useState(item.content);
   const [saving, setSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const [edited, setEdited] = useState(Boolean(item.editedAt));
   const [reporting, setReporting] = useState(false);
   const [reportReason, setReportReason] = useState("spam");
   const [reportNote, setReportNote] = useState("");
+  const [reportSubmitting, setReportSubmitting] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
   const [reportSent, setReportSent] = useState(false);
   const [deleted, setDeleted] = useState(false);
 
+  const voteSeqRef = useRef(0);
+  const confirmedVoteRef = useRef({
+    vote: item.viewerVote,
+    upvotes: item.upvotes,
+    downvotes: item.downvotes,
+  });
+  const favSeqRef = useRef(0);
+  const confirmedFavRef = useRef({
+    favorited: item.viewerFavorited,
+    favCount: item.favoritesCount,
+  });
+
   if (deleted) return null;
 
+  const isSelfEntry = Boolean(viewerAuthorId && viewerAuthorId === item.author.id);
   const canModify =
     viewerAuthorId === item.author.id ||
     viewerRank === "moderator" ||
     viewerRank === "admin";
 
-  // Oy: anında (optimistic) güncelle, sunucu yanıtıyla eşitle, hata olursa geri al.
+  // Oy: sıralı optimistic güncelleme; eski yanıtları yok say, hata olursa onaylı duruma dön.
   async function handleVote(targetValue: 1 | -1) {
     if (!viewerAuthorId) {
       onRequireAuth();
       return;
     }
-    const prev = { vote, upvotes, downvotes };
+    if (isSelfEntry) return;
+    const seq = ++voteSeqRef.current;
     const nextValue: -1 | 0 | 1 = vote === targetValue ? 0 : targetValue;
     let up = upvotes;
     let down = downvotes;
@@ -92,6 +109,7 @@ export function SozlukEntryCard({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ value: nextValue }),
       });
+      if (seq !== voteSeqRef.current) return;
       if (res.status === 404) {
         setDeleted(true);
         return;
@@ -102,13 +120,20 @@ export function SozlukEntryCard({
         downvotes: number;
         userVote: -1 | 0 | 1;
       };
+      if (seq !== voteSeqRef.current) return;
+      confirmedVoteRef.current = {
+        vote: data.userVote,
+        upvotes: data.upvotes,
+        downvotes: data.downvotes,
+      };
       setUpvotes(data.upvotes);
       setDownvotes(data.downvotes);
       setVote(data.userVote);
     } catch {
-      setVote(prev.vote);
-      setUpvotes(prev.upvotes);
-      setDownvotes(prev.downvotes);
+      if (seq !== voteSeqRef.current) return;
+      setVote(confirmedVoteRef.current.vote);
+      setUpvotes(confirmedVoteRef.current.upvotes);
+      setDownvotes(confirmedVoteRef.current.downvotes);
     }
   }
 
@@ -117,13 +142,15 @@ export function SozlukEntryCard({
       onRequireAuth();
       return;
     }
-    const prev = { favorited, favCount };
-    setFavorited(!favorited);
-    setFavCount(Math.max(0, favCount + (favorited ? -1 : 1)));
+    const seq = ++favSeqRef.current;
+    const nextFavorited = !favorited;
+    setFavorited(nextFavorited);
+    setFavCount(Math.max(0, favCount + (nextFavorited ? 1 : -1)));
     try {
       const res = await fetch(`/api/sozluk/entries/${item.id}/favorite`, {
         method: "POST",
       });
+      if (seq !== favSeqRef.current) return;
       if (res.status === 404) {
         setDeleted(true);
         return;
@@ -133,16 +160,23 @@ export function SozlukEntryCard({
         favorited: boolean;
         favoritesCount: number;
       };
+      if (seq !== favSeqRef.current) return;
+      confirmedFavRef.current = {
+        favorited: data.favorited,
+        favCount: data.favoritesCount,
+      };
       setFavorited(data.favorited);
       setFavCount(data.favoritesCount);
     } catch {
-      setFavorited(prev.favorited);
-      setFavCount(prev.favCount);
+      if (seq !== favSeqRef.current) return;
+      setFavorited(confirmedFavRef.current.favorited);
+      setFavCount(confirmedFavRef.current.favCount);
     }
   }
 
   async function handleSaveEdit() {
     if (saving) return;
+    setEditError(null);
     setSaving(true);
     try {
       const res = await fetch(`/api/sozluk/entries/${item.id}`, {
@@ -154,11 +188,16 @@ export function SozlukEntryCard({
         setDeleted(true);
         return;
       }
-      if (res.ok) {
-        setContent(draft);
-        setEdited(true);
-        setEditing(false);
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setEditError(data.error ?? t("errors.operationFailed"));
+        return;
       }
+      setContent(draft);
+      setEdited(true);
+      setEditing(false);
+    } catch {
+      setEditError(t("errors.operationFailed"));
     } finally {
       setSaving(false);
     }
@@ -187,14 +226,26 @@ export function SozlukEntryCard({
       onRequireAuth();
       return;
     }
-    const res = await fetch(`/api/sozluk/entries/${item.id}/report`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reason: reportReason, note: reportNote }),
-    });
-    if (res.ok) {
+    if (reportSubmitting) return;
+    setReportError(null);
+    setReportSubmitting(true);
+    try {
+      const res = await fetch(`/api/sozluk/entries/${item.id}/report`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: reportReason, note: reportNote }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setReportError(data.error ?? t("errors.operationFailed"));
+        return;
+      }
       setReporting(false);
       setReportSent(true);
+    } catch {
+      setReportError(t("errors.operationFailed"));
+    } finally {
+      setReportSubmitting(false);
     }
   }
 
@@ -222,6 +273,7 @@ export function SozlukEntryCard({
         <div className="sozluk-entry-content">
           {editing ? (
             <div className="sozluk-inline-form">
+              {editError && <p className="sozluk-error">{editError}</p>}
               <textarea
                 className="sozluk-input sozluk-textarea"
                 value={draft}
@@ -241,6 +293,7 @@ export function SozlukEntryCard({
                   className="sozluk-btn"
                   onClick={() => {
                     setEditing(false);
+                    setEditError(null);
                     setDraft(content);
                   }}
                 >
@@ -260,6 +313,7 @@ export function SozlukEntryCard({
             type="button"
             className="sozluk-vote sozluk-vote-up"
             data-active={vote === 1}
+            disabled={isSelfEntry}
             onClick={() => handleVote(1)}
             aria-label={t("sozluk.sukelaButton")}
             title={t("sozluk.sukelaButton")}
@@ -271,6 +325,7 @@ export function SozlukEntryCard({
             type="button"
             className="sozluk-vote sozluk-vote-down"
             data-active={vote === -1}
+            disabled={isSelfEntry}
             onClick={() => handleVote(-1)}
             aria-label={t("sozluk.copButton")}
             title={t("sozluk.copButton")}
@@ -331,6 +386,7 @@ export function SozlukEntryCard({
 
       {reporting && (
         <div className="sozluk-inline-form">
+          {reportError && <p className="sozluk-error">{reportError}</p>}
           <select
             className="sozluk-input"
             value={reportReason}
@@ -348,8 +404,13 @@ export function SozlukEntryCard({
             onChange={(e) => setReportNote(e.target.value)}
           />
           <div className="sozluk-form-actions">
-            <button type="button" className="sozluk-btn sozluk-btn-primary" onClick={handleReport}>
-              {t("sozluk.reportSubmit")}
+            <button
+              type="button"
+              className="sozluk-btn sozluk-btn-primary"
+              onClick={handleReport}
+              disabled={reportSubmitting}
+            >
+              {reportSubmitting ? t("sozluk.loadingLabel") : t("sozluk.reportSubmit")}
             </button>
           </div>
         </div>

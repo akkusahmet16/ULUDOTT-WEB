@@ -1,15 +1,22 @@
 import { NextResponse } from "next/server";
 import {
+  assertSozlukSameOrigin,
   getSozlukAuthorFromCookies,
   sozlukErrorResponse,
 } from "../../../../../../modules/sozluk/application/sozluk-http.ts";
 import { favoriteSozlukEntry } from "../../../../../../modules/sozluk/application/sozluk-service.ts";
 
 export async function POST(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
-  const author = await getSozlukAuthorFromCookies();
+  try {
+    assertSozlukSameOrigin(request);
+  } catch (error) {
+    return sozlukErrorResponse(error);
+  }
+
+  const author = await getSozlukAuthorFromCookies({ fresh: true });
   if (!author) {
     return NextResponse.json(
       { error: "Favorilemek için yazar girişi yapmalısınız." },
