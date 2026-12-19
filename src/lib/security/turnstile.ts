@@ -1,20 +1,58 @@
 import "server-only";
 import { SubmissionError } from "../../modules/forms/domain/submission-error.ts";
+export function getAllowedTurnstileHostnames(
+  appUrl = process.env.APP_URL,
+  extraHosts = process.env.TURNSTILE_ALLOWED_HOSTNAMES,
+): Set<string> {
+  const allowed = new Set<string>();
+  if (appUrl) {
+    try {
+      const base = new URL(appUrl).hostname.toLowerCase().replace(/\.+$/, "");
+      if (base) {
+        allowed.add(base);
+        const isIp = /^[0-9.]+$/.test(base) || base.includes(":");
+        if (!isIp && !base.startsWith("sozluk.")) {
+          allowed.add(`sozluk.${base}`);
+        }
+        if (base.startsWith("www.") && base.length > 4) {
+          allowed.add(`sozluk.${base.slice(4)}`);
+        }
+      }
+    } catch {
+      // Malformed APP_URL yields no implicitly allowed hostname.
+    }
+  }
+  if (extraHosts) {
+    for (const raw of extraHosts.split(",")) {
+      const host = raw.trim().toLowerCase().replace(/\.+$/, "");
+      if (host) allowed.add(host);
+    }
+  }
+  return allowed;
+}
+
 export function botConfiguration() {
+  const mode = process.env.TURNSTILE_MODE?.trim();
+  const isProd = process.env.NODE_ENV === "production";
   return {
-    required: process.env.TURNSTILE_MODE === "required",
+    required: mode === "required" || (isProd && mode !== "disabled"),
     siteKey:
-      process.env.TURNSTILE_MODE === "required"
-        ? (process.env.TURNSTILE_SITE_KEY ?? "")
-        : "",
+      mode === "required" ? (process.env.TURNSTILE_SITE_KEY ?? "") : "",
   };
 }
 export async function verifyBotToken(
   token: string | undefined,
   action: string,
 ): Promise<void> {
-  if (process.env.TURNSTILE_MODE !== "required") {
-    if (process.env.TURNSTILE_MODE && process.env.TURNSTILE_MODE !== "disabled")
+  const mode = process.env.TURNSTILE_MODE?.trim();
+  const isProd = process.env.NODE_ENV === "production";
+  if (mode !== "required") {
+    if (isProd) {
+      if (mode !== "disabled")
+        throw new SubmissionError(503, "BOT_CONFIG_UNAVAILABLE");
+      return;
+    }
+    if (mode && mode !== "disabled")
       throw new SubmissionError(503, "BOT_CONFIG_UNAVAILABLE");
     return;
   }
@@ -42,10 +80,16 @@ export async function verifyBotToken(
     );
     if (!response.ok) throw Error();
     const result = await response.json();
+    const allowedHostnames = getAllowedTurnstileHostnames();
+    const resultHostname =
+      typeof result.hostname === "string"
+        ? result.hostname.toLowerCase().replace(/\.+$/, "")
+        : "";
     if (
       result.success !== true ||
       result.action !== action ||
-      result.hostname !== new URL(process.env.APP_URL).hostname
+      !resultHostname ||
+      !allowedHostnames.has(resultHostname)
     )
       throw Error();
   } catch {

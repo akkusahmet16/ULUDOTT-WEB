@@ -548,11 +548,14 @@ export const PRIVATE_API_PREFIXES = [
   "/api/team",
   "/api/cards",
   "/api/wallet",
+  "/api/sozluk",
+  "/api/community",
 ] as const;
 
 export const NEXT_CONFIG_PRIVATE_HEADER_SOURCES = [
   "/admin/:path*",
   "/api/admin/:path*",
+  "/l/:path*",
   "/basvuru/:path*",
   "/makbuz",
   "/takim/:path*",
@@ -564,6 +567,8 @@ export const NEXT_CONFIG_PRIVATE_HEADER_SOURCES = [
   "/api/ulujam/:path*",
   "/api/forms/:path*",
   "/api/submissions/:path*",
+  "/api/sozluk/:path*",
+  "/api/community/:path*",
 ] as const;
 
 /**

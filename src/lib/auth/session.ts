@@ -9,13 +9,56 @@ import {
 import { randomToken, tokenHash } from "./crypto.ts";
 import { appendAudit, type Actor } from "../logging/audit.ts";
 import { authCookiePolicy } from "./cookie-policy.ts";
-export const authCookies = authCookiePolicy(
-  process.env.APP_URL ?? "https://uludott.invalid",
-);
-export const SESSION_COOKIE = authCookies.sessionName;
+
+export function getAuthCookiePolicy() {
+  const rawUrl = process.env.APP_URL;
+  if (!rawUrl) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("Sunucu yapılandırması eksik veya geçersiz: APP_URL.");
+    }
+    return authCookiePolicy("https://uludott.invalid");
+  }
+  const policy = authCookiePolicy(rawUrl);
+  if (process.env.NODE_ENV === "production" && !policy.secure) {
+    throw new Error("Sunucu yapılandırması eksik veya geçersiz: APP_URL.");
+  }
+  return policy;
+}
+
+export function getSessionCookieName(): string {
+  return getAuthCookiePolicy().sessionName;
+}
+
+export function getCsrfCookieName(): string {
+  return getAuthCookiePolicy().csrfName;
+}
+
+export function getCookieOptions() {
+  return {
+    httpOnly: true,
+    secure: getAuthCookiePolicy().secure,
+    sameSite: "strict" as const,
+    path: "/",
+  };
+}
+
+export const authCookies = {
+  get sessionName() {
+    return getAuthCookiePolicy().sessionName;
+  },
+  get csrfName() {
+    return getAuthCookiePolicy().csrfName;
+  },
+  get secure() {
+    return getAuthCookiePolicy().secure;
+  },
+};
+export const SESSION_COOKIE = getSessionCookieName();
 export const cookieOptions = {
   httpOnly: true,
-  secure: authCookies.secure,
+  get secure() {
+    return getAuthCookiePolicy().secure;
+  },
   sameSite: "strict" as const,
   path: "/",
 };

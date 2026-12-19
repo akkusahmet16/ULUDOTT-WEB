@@ -3,8 +3,15 @@ import { createHmac } from "node:crypto";
 import { authKey } from "../config/auth.ts";
 import { loadServerConfig } from "../config/server.ts";
 import { equal, randomToken, tokenHash } from "./crypto.ts";
-import { authCookies, SESSION_COOKIE } from "./session.ts";
+import {
+  authCookies,
+  getCsrfCookieName,
+  getSessionCookieName,
+} from "./session.ts";
 export const CSRF_COOKIE = authCookies.csrfName;
+export { getCsrfCookieName };
+const CSRF_TTL_SECONDS = 3600;
+const CSRF_REUSE_MIN_REMAINING_SECONDS = 60;
 function sign(body: string) {
   return createHmac("sha256", authKey())
     .update(`csrf:v1:${body}`)
@@ -18,8 +25,36 @@ export function readCookie(request: Request, name: string) {
   return found?.slice(name.length + 1);
 }
 export function issueCsrf(session?: string): string {
-  const body = `${randomToken()}.${Math.floor(Date.now() / 1000) + 3600}.${tokenHash(session ?? "anonymous")}`;
+  const body = `${randomToken()}.${Math.floor(Date.now() / 1000) + CSRF_TTL_SECONDS}.${tokenHash(session || "anonymous")}`;
   return `${body}.${sign(body)}`;
+}
+function isReusableCsrfToken(token: string, session?: string): boolean {
+  if (!token || token.length > 200) return false;
+  const [nonce, expires, binding, mac, ...rest] = token.split(".");
+  if (!nonce || !expires || !binding || !mac || rest.length) return false;
+  if (!/^\d{10}$/.test(expires)) return false;
+  const nowSec = Date.now() / 1000;
+  const expSec = Number(expires);
+  if (
+    expSec <= nowSec + CSRF_REUSE_MIN_REMAINING_SECONDS ||
+    expSec > nowSec + CSRF_TTL_SECONDS + 1
+  )
+    return false;
+  const body = `${nonce}.${expires}.${binding}`;
+  return (
+    equal(mac, sign(body)) && equal(binding, tokenHash(session || "anonymous"))
+  );
+}
+export function issueOrReuseCsrf(
+  request: Request,
+  session?: string,
+  options?: { forceRotate?: boolean },
+): string {
+  if (!options?.forceRotate) {
+    const existing = readCookie(request, getCsrfCookieName()) ?? "";
+    if (isReusableCsrfToken(existing, session)) return existing;
+  }
+  return issueCsrf(session);
 }
 function allowedOrigin(origin: string | null): boolean {
   const config = loadServerConfig();
@@ -43,7 +78,7 @@ function allowedOrigin(origin: string | null): boolean {
 }
 export function verifyCsrf(request: Request): void {
   const supplied = request.headers.get("x-csrf-token") ?? "",
-    stored = readCookie(request, CSRF_COOKIE) ?? "";
+    stored = readCookie(request, getCsrfCookieName()) ?? "";
   const [nonce, expires, binding, mac, ...rest] = supplied.split(".");
   if (
     !allowedOrigin(request.headers.get("origin")) ||
@@ -61,11 +96,11 @@ export function verifyCsrf(request: Request): void {
   if (
     !/^\d{10}$/.test(expires) ||
     Number(expires) <= Date.now() / 1000 ||
-    Number(expires) > Date.now() / 1000 + 3601 ||
+    Number(expires) > Date.now() / 1000 + CSRF_TTL_SECONDS + 1 ||
     !equal(mac, sign(body)) ||
     !equal(
       binding,
-      tokenHash(readCookie(request, SESSION_COOKIE) ?? "anonymous"),
+      tokenHash(readCookie(request, getSessionCookieName()) || "anonymous"),
     )
   )
     throw new Error("CSRF doğrulaması başarısız");

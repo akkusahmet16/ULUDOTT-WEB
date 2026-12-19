@@ -3,6 +3,8 @@ import { eq, and, isNull, sql } from "drizzle-orm";
 import type { DbTx } from "../../../lib/database/transaction.ts";
 import { admins, adminRoles, adminSessions } from "../../../db/schema/admin.ts";
 import { adminEventScopes, rateLimits } from "../../../db/schema/operations.ts";
+import { tokenHash } from "../../../lib/auth/crypto.ts";
+import { maybeCleanupExpiredRateLimits } from "../../../lib/security/rate-limit.ts";
 import { PANEL_ADMIN_EMAIL } from "../domain/panel-account.ts";
 export async function lockAdmin(tx: DbTx, email: string) {
   return (
@@ -66,21 +68,89 @@ export async function revokeSessionRecord(tx: DbTx, id: string) {
       .returning()
   )[0];
 }
-export async function loginRateAllowed(tx: DbTx) {
-  const start = new Date(Math.floor(Date.now() / 60_000) * 60_000);
+async function bumpRateBucket(
+  tx: DbTx,
+  scope: string,
+  keyHash: string,
+  windowMs: number,
+) {
+  const start = new Date(Math.floor(Date.now() / windowMs) * windowMs);
   const [r] = await tx
     .insert(rateLimits)
     .values({
-      scope: "admin_login_global",
-      keyHash: "global",
+      scope,
+      keyHash,
       windowStartsAt: start,
       count: 1,
-      expiresAt: new Date(start.getTime() + 120_000),
+      expiresAt: new Date(start.getTime() + windowMs * 2),
     })
     .onConflictDoUpdate({
       target: [rateLimits.scope, rateLimits.keyHash, rateLimits.windowStartsAt],
       set: { count: sql`${rateLimits.count}+1` },
     })
     .returning({ count: rateLimits.count });
-  return r.count <= 120;
+  return r.count;
+}
+
+export async function loginRateAllowed(tx: DbTx, clientIp?: string) {
+  await maybeCleanupExpiredRateLimits(tx);
+  if (clientIp) {
+    const ipHash = tokenHash(clientIp);
+    const ipCount = await bumpRateBucket(tx, "admin_login_ip", ipHash, 60_000);
+    if (ipCount > 20) return false;
+    const scopedCount = await bumpRateBucket(
+      tx,
+      "admin_login_panel",
+      tokenHash(`panel:${clientIp}`),
+      60_000,
+    );
+    return scopedCount <= 10;
+  }
+  const globalCount = await bumpRateBucket(
+    tx,
+    "admin_login_global",
+    "global",
+    60_000,
+  );
+  return globalCount <= 120;
+}
+
+const PANEL_LOCK_WINDOW_MS = 15 * 60_000;
+const PANEL_LOCK_MAX_FAILURES = 5;
+
+export async function isPanelIpLocked(tx: DbTx, clientIp: string) {
+  const start = new Date(
+    Math.floor(Date.now() / PANEL_LOCK_WINDOW_MS) * PANEL_LOCK_WINDOW_MS,
+  );
+  const [row] = await tx
+    .select({ count: rateLimits.count })
+    .from(rateLimits)
+    .where(
+      and(
+        eq(rateLimits.scope, "admin_panel_fail_ip"),
+        eq(rateLimits.keyHash, tokenHash(clientIp)),
+        eq(rateLimits.windowStartsAt, start),
+      ),
+    );
+  return (row?.count ?? 0) >= PANEL_LOCK_MAX_FAILURES;
+}
+
+export async function recordPanelIpFailure(tx: DbTx, clientIp: string) {
+  await bumpRateBucket(
+    tx,
+    "admin_panel_fail_ip",
+    tokenHash(clientIp),
+    PANEL_LOCK_WINDOW_MS,
+  );
+}
+
+export async function clearPanelIpFailures(tx: DbTx, clientIp: string) {
+  await tx
+    .delete(rateLimits)
+    .where(
+      and(
+        eq(rateLimits.scope, "admin_panel_fail_ip"),
+        eq(rateLimits.keyHash, tokenHash(clientIp)),
+      ),
+    );
 }

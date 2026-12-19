@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { CSRF_COOKIE, issueCsrf, verifyCsrf } from "../../src/lib/auth/csrf";
+import {
+  getCsrfCookieName,
+  issueCsrf,
+  verifyCsrf,
+} from "../../src/lib/auth/csrf";
 
 beforeEach(() => {
   vi.stubEnv("NODE_ENV", "development");
@@ -20,7 +24,7 @@ function request(origin: string, headers: Record<string, string> = {}) {
     method: "POST",
     headers: {
       Origin: origin,
-      Cookie: `${CSRF_COOKIE}=${token}`,
+      Cookie: `${getCsrfCookieName()}=${token}`,
       "x-csrf-token": token,
       ...headers,
     },

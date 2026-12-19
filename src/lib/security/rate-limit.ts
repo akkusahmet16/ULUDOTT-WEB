@@ -1,10 +1,33 @@
 import "server-only";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
-import { withTransaction } from "../database/transaction.ts";
+import { withTransaction, type DbTx } from "../database/transaction.ts";
 import { rateLimits } from "../../db/schema/operations.ts";
 import { tokenHash } from "../auth/crypto.ts";
 import { SubmissionError } from "../../modules/forms/domain/submission-error.ts";
+
+const CLEANUP_INTERVAL_MS = 60_000;
+let lastCleanupAt = 0;
+
+export function shouldCleanupRateLimits(now = Date.now()): boolean {
+  if (now - lastCleanupAt < CLEANUP_INTERVAL_MS) return false;
+  lastCleanupAt = now;
+  return true;
+}
+
+export function resetRateLimitCleanupStateForTest(): void {
+  lastCleanupAt = 0;
+}
+
+export async function maybeCleanupExpiredRateLimits(
+  tx: DbTx,
+  now = Date.now(),
+): Promise<boolean> {
+  if (!shouldCleanupRateLimits(now)) return false;
+  await tx.delete(rateLimits).where(sql`${rateLimits.expiresAt}<now()`);
+  return true;
+}
+
 export async function enforceRateLimit(
   bucket: string,
   identity: string,
@@ -20,7 +43,7 @@ export async function enforceRateLimit(
     Math.floor(Date.now() / (seconds * 1000)) * seconds * 1000,
   );
   const n = await withTransaction(async (tx) => {
-    await tx.delete(rateLimits).where(sql`${rateLimits.expiresAt}<now()`);
+    await maybeCleanupExpiredRateLimits(tx);
     const [r] = await tx
       .insert(rateLimits)
       .values({

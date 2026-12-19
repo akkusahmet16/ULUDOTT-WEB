@@ -14,7 +14,10 @@ export function validateExternalUrl(
   } catch {
     throw Error("URL_POLICY");
   }
-  const hostname = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const hostname = u.hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "");
   if (
     u.protocol !== "https:" ||
     u.username ||

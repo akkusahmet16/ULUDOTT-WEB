@@ -18,6 +18,7 @@ import {
   verifyPassword,
 } from "../../../lib/auth/crypto.ts";
 import { readCookie } from "../../../lib/auth/csrf.ts";
+import { getAuthCookiePolicy } from "../../../lib/auth/session.ts";
 import { requirePermission } from "../../admin/domain/permissions.ts";
 import { appendAudit, type Actor } from "../../../lib/logging/audit.ts";
 import { SubmissionError } from "../../forms/domain/submission-error.ts";
@@ -26,24 +27,49 @@ import { encryptReplay } from "../../forms/infrastructure/submission-repository.
 import { COOKIE_KEYS } from "../../../config/storage-keys.ts";
 import { teamRate } from "./team-rate.ts";
 export const TEAM_COOKIE = COOKIE_KEYS.teamSession;
+export function getTeamCookieName(): string {
+  return getAuthCookiePolicy().secure
+    ? COOKIE_KEYS.teamSession
+    : "uludott_team_local";
+}
+let dummyTeamHash: Promise<string> | undefined;
+function getDummyTeamHash(): Promise<string> {
+  return (dummyTeamHash ??= hashPassword("Dummy-team-password-no-identity"));
+}
 const privateToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-export async function loginTeam(token: string, password: string) {
+export async function loginTeam(
+  token: string,
+  password: string,
+  clientIp?: string,
+) {
   privateToken.parse(token);
   z.string().min(1).max(128).parse(password);
-  await teamRate("team_login", token);
+  if (clientIp) {
+    await teamRate("team_login_ip", clientIp, 20);
+    await teamRate("team_login", `${tokenHash(token)}:${clientIp}`, 10);
+  } else {
+    await teamRate("team_login", token);
+  }
   return withTransaction(async (tx) => {
     const [initial] = await tx
       .select()
       .from(teamAccess)
       .where(eq(teamAccess.tokenHash, tokenHash(token)));
-    if (!initial) throw new SubmissionError(403, "Takım erişimi geçersiz");
+    if (!initial) {
+      await verifyPassword(await getDummyTeamHash(), password);
+      throw new SubmissionError(403, "Takım erişimi geçersiz");
+    }
     await lockTeam(tx, initial.teamId);
     const [access] = await tx
       .select()
       .from(teamAccess)
       .where(eq(teamAccess.tokenHash, tokenHash(token)))
       .for("update");
-    if (!access || !(await verifyPassword(access.passwordHash, password)))
+    if (!access) {
+      await verifyPassword(await getDummyTeamHash(), password);
+      throw new SubmissionError(403, "Takım erişimi geçersiz");
+    }
+    if (!(await verifyPassword(access.passwordHash, password)))
       throw new SubmissionError(403, "Takım erişimi geçersiz");
     const session = randomToken(),
       expiresAt = new Date(Date.now() + 30 * 60000);
@@ -58,7 +84,7 @@ export async function loginTeam(token: string, password: string) {
 }
 export async function requireTeamSession(request: Request, teamId: string) {
   z.uuid().parse(teamId);
-  const token = readCookie(request, TEAM_COOKIE) ?? "";
+  const token = readCookie(request, getTeamCookieName()) ?? "";
   if (!privateToken.safeParse(token).success)
     throw new SubmissionError(403, "Takım oturumu gerekli");
   const [s] = await getDatabase()
@@ -83,7 +109,7 @@ export async function requireTeamSession(request: Request, teamId: string) {
   return s;
 }
 export async function logoutTeam(request: Request) {
-  const token = readCookie(request, TEAM_COOKIE);
+  const token = readCookie(request, getTeamCookieName());
   if (token)
     await getDatabase()
       .update(teamSessions)

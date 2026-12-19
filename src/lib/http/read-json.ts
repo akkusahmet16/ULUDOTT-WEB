@@ -1,6 +1,11 @@
 import "server-only";
 export async function readJson(req: Request, maxBytes = 32 * 1024) {
-  if (!req.headers.get("content-type")?.startsWith("application/json"))
+  if (
+    !req.headers
+      .get("content-type")
+      ?.toLowerCase()
+      .startsWith("application/json")
+  )
     throw Error("Geçersiz istek");
   const r = req.body?.getReader();
   if (!r) throw Error("Geçersiz istek");
@@ -9,7 +14,7 @@ export async function readJson(req: Request, maxBytes = 32 * 1024) {
   const chunks: Uint8Array[] = [];
   const timer = setTimeout(() => {
     expired = true;
-    void r.cancel();
+    void r.cancel().catch(() => {});
   }, 10000);
   try {
     for (;;) {
@@ -18,7 +23,7 @@ export async function readJson(req: Request, maxBytes = 32 * 1024) {
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
-        await r.cancel();
+        await r.cancel().catch(() => {});
         throw Error("İstek çok büyük");
       }
       chunks.push(value);

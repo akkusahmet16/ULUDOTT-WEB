@@ -3,18 +3,26 @@ import "server-only";
 import { z } from "zod";
 import { readJson } from "../../../lib/http/read-json.ts";
 import { verifyCsrf } from "../../../lib/auth/csrf.ts";
+import { getAuthCookiePolicy } from "../../../lib/auth/session.ts";
+import { extractClientIp } from "../../../lib/security/client-ip.ts";
 import { publicPrivateHeaders } from "../../forms/application/public-http.ts";
 import { SubmissionError } from "../../forms/domain/submission-error.ts";
 import {
   loginTeam,
   logoutTeam,
   rotateTeamAccess,
-  TEAM_COOKIE,
+  getTeamCookieName,
 } from "./team-access.ts";
 import { adminActor } from "../../forms/application/admin-http.ts";
 import { submitUlujam } from "../../applications/application/submit-ulujam.ts";
 import { getUlujamTeams } from "../../applications/application/ulujam-teams.ts";
 import { teamRate } from "./team-rate.ts";
+function teamCookieHeader(value: string, maxAge: number): string {
+  const { secure } = getAuthCookiePolicy();
+  const name = getTeamCookieName();
+  const secureAttr = secure ? "; Secure" : "";
+  return `${name}=${value}; Path=/${secureAttr}; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
+}
 export function teamError(e: unknown) {
   const status =
     e instanceof SubmissionError
@@ -43,24 +51,15 @@ export async function teamRequest(
     const headers = new Headers(publicPrivateHeaders);
     if (action === "logout") {
       await logoutTeam(req);
-      headers.set(
-        "Set-Cookie",
-        TEAM_COOKIE + "=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",
-      );
+      headers.set("Set-Cookie", teamCookieHeader("", 0));
       return Response.json({ ok: true }, { headers });
     }
     if (action === "login") {
       const d = z
         .strictObject({ token: z.string(), password: z.string() })
         .parse(await readJson(req));
-      const s = await loginTeam(d.token, d.password);
-      headers.set(
-        "Set-Cookie",
-        TEAM_COOKIE +
-          "=" +
-          s.token +
-          "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=1800",
-      );
+      const s = await loginTeam(d.token, d.password, extractClientIp(req));
+      headers.set("Set-Cookie", teamCookieHeader(s.token, 1800));
       return Response.json({ ok: true }, { headers });
     }
     if (action === "rotate") {
@@ -84,6 +83,11 @@ export async function teamRequest(
       .parse(await readJson(req, 128 * 1024));
     if (d.website) throw new SubmissionError(400, "İstek doğrulanamadı");
     await verifyBotToken(d.botToken, "ulujam_apply");
+    const clientIp = extractClientIp(req);
+    await teamRate("ulujam_submit_ip", clientIp, 30);
+    if (d.teamId) {
+      await teamRate("team_join_scoped", `${d.teamId}:${clientIp}`, 20);
+    }
     const input = {
       slug: d.slug,
       versionId: d.versionId,
@@ -102,7 +106,7 @@ export async function teamRequest(
 }
 export async function teamListRequest(req: Request) {
   try {
-    await teamRate("ulujam_team_read", "global", 120);
+    await teamRate("ulujam_team_read", extractClientIp(req), 120);
     const url = new URL(req.url);
     return Response.json(
       await getUlujamTeams(

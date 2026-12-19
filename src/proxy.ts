@@ -53,9 +53,12 @@ export function proxy(request: NextRequest) {
     );
 
   // API rotaları (özellikle dosya yüklemeleri: fanzin PDF, medya, form submit):
-  // Next.js middleware'inde `request: { headers }` verildiğinde istek gövdesi (body) tamponlanır
-  // ve varsayılan 10MB sınırında akış kesilerek "Failed to parse body as FormData" hatasına yol açar.
-  // API isteklerinde gövdeyi tamponlamadan ham akış olarak Route Handler'a iletiyoruz:
+  // Next.js proxy'sinde `request: { headers }` ile `NextResponse.next()` çağrıldığında
+  // istek gövdesi klonlanıp tamponlanır (proxyClientMaxBodySize sınırına tabidir).
+  // Gövdeyi tamponlamadan Route Handler'a akıtmak için burada erken dönüyoruz.
+  // NOT: Bu erken dönüşte gelen `x-uludott-origin` / `x-sozluk-host` başlıkları Next.js
+  // tarafından silinmediğinden, ingress/reverse proxy katmanında `/api/*` için bu iç
+  // başlıklar mutlaka temizlenmelidir (sayfa rotaları aşağıda temizlenir).
   if (request.nextUrl.pathname.startsWith("/api/")) {
     const response = NextResponse.next();
     for (const [name, value] of Object.entries(secure))
@@ -65,6 +68,9 @@ export function proxy(request: NextRequest) {
 
   const headers = new Headers(request.headers);
   headers.delete("x-uludott-origin");
+  headers.delete("x-sozluk-host");
+  headers.delete("x-nonce");
+  headers.delete("x-pathname");
   headers.set("x-nonce", nonce);
   headers.set("x-pathname", effectivePathname);
   if (sozlukSubdomain) headers.set("x-sozluk-host", "1");
@@ -73,7 +79,6 @@ export function proxy(request: NextRequest) {
   let response: NextResponse;
   if (shouldRewriteToSozluk) {
     const rewriteUrl = request.nextUrl.clone();
-    rewriteUrl.protocol = "http:";
     rewriteUrl.pathname = effectivePathname;
     response = NextResponse.rewrite(rewriteUrl, { request: { headers } });
   } else {

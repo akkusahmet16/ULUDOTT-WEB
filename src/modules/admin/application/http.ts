@@ -3,18 +3,20 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { withTransaction } from "../../../lib/database/transaction.ts";
 import {
-  SESSION_COOKIE,
-  cookieOptions,
+  getSessionCookieName,
+  getCsrfCookieName,
+  getCookieOptions,
   resolveSession,
   renewSession,
   revokeSession,
 } from "../../../lib/auth/session.ts";
 import {
-  CSRF_COOKIE,
   issueCsrf,
+  issueOrReuseCsrf,
   verifyCsrf,
   readCookie,
 } from "../../../lib/auth/csrf.ts";
+import { extractClientIp } from "../../../lib/security/client-ip.ts";
 import { loginRateAllowed } from "../infrastructure/admin-repository.ts";
 import { authenticatePanelPassword } from "./auth-service.ts";
 const securityHeaders = {
@@ -30,7 +32,12 @@ function response(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: securityHeaders });
 }
 async function readBody(request: Request) {
-  if (!request.headers.get("content-type")?.startsWith("application/json"))
+  if (
+    !request.headers
+      .get("content-type")
+      ?.toLowerCase()
+      .startsWith("application/json")
+  )
     throw new Error("BODY");
   const reader = request.body?.getReader();
   if (!reader) throw new Error("BODY");
@@ -42,7 +49,7 @@ async function readBody(request: Request) {
       if (done) break;
       size += value.byteLength;
       if (size > 4096) {
-        await reader.cancel();
+        await reader.cancel().catch(() => {});
         throw new Error("BODY");
       }
       chunks.push(value);
@@ -59,11 +66,17 @@ export async function handleAdminRequest(
   request: Request,
 ) {
   try {
-    const token = readCookie(request, SESSION_COOKIE) ?? "";
+    const sessionCookieName = getSessionCookieName();
+    const csrfCookieName = getCsrfCookieName();
+    const cookieOpts = getCookieOptions();
+    const token = readCookie(request, sessionCookieName) ?? "";
     if (action === "csrf") {
-      const csrf = issueCsrf(token || undefined);
+      const existingCsrf = readCookie(request, csrfCookieName);
+      const csrf = issueOrReuseCsrf(request, token || undefined);
       const r = response({ csrfToken: csrf });
-      r.cookies.set(CSRF_COOKIE, csrf, { ...cookieOptions, maxAge: 3600 });
+      if (csrf !== existingCsrf) {
+        r.cookies.set(csrfCookieName, csrf, { ...cookieOpts, maxAge: 3600 });
+      }
       return r;
     }
     if (action === "session") {
@@ -78,7 +91,10 @@ export async function handleAdminRequest(
       return response({ error: "İstek doğrulanamadı" }, 403);
     }
     if (action === "login") {
-      const allowed = await withTransaction(loginRateAllowed);
+      const clientIp = extractClientIp(request);
+      const allowed = await withTransaction((tx) =>
+        loginRateAllowed(tx, clientIp),
+      );
       if (!allowed)
         return response(
           { error: "Çok fazla deneme. Daha sonra tekrar deneyin." },
@@ -91,11 +107,25 @@ export async function handleAdminRequest(
         return response({ error: "Giriş alanlarını kontrol edin." }, 400);
       }
       try {
-        const session = await authenticatePanelPassword(data.password);
+        const session = await authenticatePanelPassword(
+          data.password,
+          clientIp,
+        );
+        if (token) {
+          const prior = await resolveSession(token);
+          if (prior && prior.id !== session.id) {
+            await revokeSession(prior.id);
+          }
+        }
+        const nextCsrf = issueCsrf(session.token);
         const r = response({ ok: true });
-        r.cookies.set(SESSION_COOKIE, session.token, {
-          ...cookieOptions,
+        r.cookies.set(sessionCookieName, session.token, {
+          ...cookieOpts,
           expires: session.expiresAt,
+        });
+        r.cookies.set(csrfCookieName, nextCsrf, {
+          ...cookieOpts,
+          maxAge: 3600,
         });
         return r;
       } catch (error) {
@@ -111,17 +141,19 @@ export async function handleAdminRequest(
     if (!session) return response({ error: "Oturum geçersiz" }, 401);
     if (action === "renew") {
       const next = await renewSession(token);
+      const nextCsrf = issueCsrf(next.token);
       const r = response({ ok: true });
-      r.cookies.set(SESSION_COOKIE, next.token, {
-        ...cookieOptions,
+      r.cookies.set(sessionCookieName, next.token, {
+        ...cookieOpts,
         expires: next.expiresAt,
       });
+      r.cookies.set(csrfCookieName, nextCsrf, { ...cookieOpts, maxAge: 3600 });
       return r;
     }
     await revokeSession(session.id);
     const r = response({ ok: true });
-    r.cookies.set(SESSION_COOKIE, "", { ...cookieOptions, maxAge: 0 });
-    r.cookies.set(CSRF_COOKIE, "", { ...cookieOptions, maxAge: 0 });
+    r.cookies.set(sessionCookieName, "", { ...cookieOpts, maxAge: 0 });
+    r.cookies.set(csrfCookieName, "", { ...cookieOpts, maxAge: 0 });
     return r;
   } catch {
     return response({ error: "İşlem şu anda tamamlanamadı." }, 503);
