@@ -17,17 +17,29 @@ import {
   readCookie,
 } from "../../../lib/auth/csrf.ts";
 import { extractClientIp } from "../../../lib/security/client-ip.ts";
+import { verifyBotToken } from "../../../lib/security/turnstile.ts";
 import { loginRateAllowed } from "../infrastructure/admin-repository.ts";
-import { authenticatePanelPassword } from "./auth-service.ts";
+import {
+  authenticateAdmin,
+  authenticatePanelPassword,
+} from "./auth-service.ts";
 const securityHeaders = {
   "Cache-Control": "no-store",
   "Referrer-Policy": "no-referrer",
   "X-Robots-Tag": "noindex, nofollow",
   "X-Content-Type-Options": "nosniff",
 };
-const bodySchema = z.strictObject({
+const namedLoginSchema = z.strictObject({
+  email: z.string().trim().email().max(254),
   password: z.string().min(1).max(1024),
+  mfaCode: z.string().trim().min(6).max(64),
+  turnstileToken: z.string().max(2048).optional(),
 });
+const panelLoginSchema = z.strictObject({
+  password: z.string().min(1).max(1024),
+  turnstileToken: z.string().max(2048).optional(),
+});
+const bodySchema = z.union([namedLoginSchema, panelLoginSchema]);
 function response(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: securityHeaders });
 }
@@ -107,10 +119,28 @@ export async function handleAdminRequest(
         return response({ error: "Giriş alanlarını kontrol edin." }, 400);
       }
       try {
-        const session = await authenticatePanelPassword(
-          data.password,
-          clientIp,
-        );
+        if (process.env.TURNSTILE_MODE?.trim() === "required") {
+          await verifyBotToken(data.turnstileToken, "admin_login");
+        }
+        let session;
+        if ("email" in data) {
+          session = await authenticateAdmin(
+            data.email,
+            data.password,
+            data.mfaCode,
+          );
+        } else {
+          if (process.env.ADMIN_ALLOW_PANEL_PASSWORD === "false") {
+            return response(
+              {
+                error:
+                  "Panel şifresi ile giriş devre dışı. Yönetici hesabı ve MFA kullanın.",
+              },
+              403,
+            );
+          }
+          session = await authenticatePanelPassword(data.password, clientIp);
+        }
         if (token) {
           const prior = await resolveSession(token);
           if (prior && prior.id !== session.id) {

@@ -36,6 +36,10 @@ export const adminTrDictionary = {
     draft: "Taslak",
     archived: "Arşivlendi",
   },
+  fanzin: {
+    loadErrorTitle: "FANZİN SAYISI YÜKLENEMEDİ",
+    loadErrorFallback: "Hata: Fanzin sayısı yüklenemedi.",
+  },
 } as const;
 
 export type AdminDictionary = WidenDictionary<typeof adminTrDictionary>;

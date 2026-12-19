@@ -8,7 +8,7 @@ import { isSafeGoogleWalletUrl } from "../../../lib/ui/sanitize-src.ts";
 
 const MEMBER_GRANT_STORAGE_KEY = "uludott_member_grant";
 
-export function CommunityCardFlow() {
+export function CommunityCardFlow({ sksOnly = false }: { sksOnly?: boolean }) {
   const t = useTranslator();
 
   const [fullName, setFullName] = useState("");
@@ -289,6 +289,35 @@ export function CommunityCardFlow() {
         >
           {t("communityCard.walletNotice")}
         </p>
+      </div>
+    );
+  }
+
+  if (sksOnly) {
+    return (
+      <div
+        style={{
+          maxWidth: "480px",
+          margin: "0px auto",
+          width: "100%",
+          textAlign: "center",
+        }}
+      >
+        <p
+          style={{
+            color: "var(--muted)",
+            fontSize: "14px",
+            lineHeight: 1.6,
+            margin: "0px auto 20px",
+          }}
+        >
+          {t("communityCard.manualFallbackHint")}
+        </p>
+        <div className="actions" style={{ justifyContent: "center" }}>
+          <Link href="/uye-karti/manuel" className="button">
+            {t("communityCard.manualFallbackButton")}
+          </Link>
+        </div>
       </div>
     );
   }

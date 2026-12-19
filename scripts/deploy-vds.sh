@@ -101,6 +101,9 @@ if [ -d ".next/standalone" ]; then
     cp -an .next/standalone/public/uploads/. "$PERSISTENT_UPLOADS_DIR/"
   fi
   echo "    ✓ Uploads gerçek dizin olarak korundu; runtime.env içinde ULUDOTT_UPLOADS_DIR=$PERSISTENT_UPLOADS_DIR ayarlı olmalıdır."
+  if [ -f "$RUNTIME_ENV_FILE" ] && ! grep -q '^ULUDOTT_UPLOADS_DIR=' "$RUNTIME_ENV_FILE"; then
+    echo "    ! UYARI: $RUNTIME_ENV_FILE içinde ULUDOTT_UPLOADS_DIR tanımlı değil!" >&2
+  fi
 fi
 
 # 8. Servisleri yeniden başlat ve aktif olduklarını doğrula

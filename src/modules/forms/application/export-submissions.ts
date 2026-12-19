@@ -1,5 +1,5 @@
 import "server-only";
-import ExcelJS from "exceljs";
+import { buildXlsxBuffer } from "../../../lib/export/xlsx-writer.ts";
 import { inArray, desc, sql } from "drizzle-orm";
 import { z } from "zod";
 import { withTransaction } from "../../../lib/database/transaction.ts";
@@ -46,10 +46,7 @@ export async function serializeExport(
       "utf8",
     );
   else {
-    const workbook = new ExcelJS.Workbook();
-    const sheet = workbook.addWorksheet("Başvurular");
-    for (const r of safe) sheet.addRow(r);
-    data = Buffer.from(await workbook.xlsx.writeBuffer());
+    data = buildXlsxBuffer("Başvurular", safe);
   }
   if (data.length > 20 * 1024 * 1024)
     throw Error("Dışa aktarma sınırı aşıldı; filtreleri daraltın");

@@ -5,6 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { formRequest } from "../../forms/ui/admin-fetch";
 import { SiteAssetPicker } from "../../media/ui/site-asset-picker";
+import { adminTrDictionary } from "../../../i18n/dictionaries/admin-tr";
 import type { FanzinIssueInput } from "../application/fanzin-admin-service";
 import styles from "./fanzin-admin.module.css";
 import editorStyles from "../../site-settings/ui/admin-editors.module.css";
@@ -197,11 +198,13 @@ export function FanzinAdminEditor({ issueId }: { issueId?: string }) {
                 ← FANZİN LİSTESİNE DÖN
               </Link>
             </span>
-            <h1 className={styles.title}>FANZİN SAYISI YÜKLENEMEDİ</h1>
+            <h1 className={styles.title}>
+              {adminTrDictionary.fanzin.loadErrorTitle}
+            </h1>
           </div>
         </header>
         <div className={editorStyles.alertError}>
-          {message || "Hata: Fanzin sayısı yüklenemedi."}
+          {message || adminTrDictionary.fanzin.loadErrorFallback}
         </div>
       </div>
     );

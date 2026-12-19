@@ -2,6 +2,7 @@ import "server-only";
 import { z } from "zod";
 import { readJson } from "../../../../lib/http/read-json.ts";
 import { enforceRateLimit } from "../../../../lib/security/rate-limit.ts";
+import { verifyBotToken } from "../../../../lib/security/turnstile.ts";
 import { verifyAndGrantMemberCard } from "../../../../modules/community/application/community-service.ts";
 import {
   extractTrustedClientIp,
@@ -15,9 +16,16 @@ export const runtime = "nodejs";
 const verifyBodySchema = z.object({
   fullName: z.string().trim().min(2).max(100),
   email: z.string().trim().email().max(120),
+  turnstileToken: z.string().max(2048).optional(),
 });
 
 export async function POST(request: Request) {
+  if (process.env.COMMUNITY_VERIFY_MODE?.trim() === "sks_only") {
+    return Response.json(
+      { ok: false, error: "sksRequired" },
+      { status: 403, headers: walletHeaders },
+    );
+  }
   if (!isSameOriginRequest(request)) {
     return Response.json(
       { ok: false, error: "forbiddenOrigin" },
@@ -57,7 +65,14 @@ export async function POST(request: Request) {
       );
     }
 
-    const result = await verifyAndGrantMemberCard(parsed.data);
+    if (process.env.TURNSTILE_MODE?.trim() === "required") {
+      await verifyBotToken(parsed.data.turnstileToken, "community_verify");
+    }
+
+    const result = await verifyAndGrantMemberCard({
+      fullName: parsed.data.fullName,
+      email: parsed.data.email,
+    });
     if (!result.success) {
       return Response.json(
         { ok: false, error: "notFound" },

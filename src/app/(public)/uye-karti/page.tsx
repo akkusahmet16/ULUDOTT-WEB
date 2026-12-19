@@ -19,7 +19,9 @@ export default async function Page() {
       </section>
 
       <section className="section">
-        <CommunityCardFlow />
+        <CommunityCardFlow
+          sksOnly={process.env.COMMUNITY_VERIFY_MODE?.trim() === "sks_only"}
+        />
       </section>
     </PublicShell>
   );

@@ -290,4 +290,31 @@ describe("api-worker security remediation tests", () => {
       expect(badPoster.success).toBe(false);
     });
   });
+
+  describe("Community verify SKS-only mode (VULN-H04)", () => {
+    it("blocks roster-only name+email verification when COMMUNITY_VERIFY_MODE=sks_only", async () => {
+      const prev = process.env.COMMUNITY_VERIFY_MODE;
+      process.env.COMMUNITY_VERIFY_MODE = "sks_only";
+      try {
+        const { POST } = await import(
+          "../../src/app/api/community/verify/route.ts"
+        );
+        const res = await POST(
+          new Request("https://uludott.com/api/community/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              fullName: "Ada Lovelace",
+              email: "ada@example.com",
+            }),
+          }),
+        );
+        expect(res.status).toBe(403);
+        expect(await res.json()).toEqual({ ok: false, error: "sksRequired" });
+      } finally {
+        if (prev === undefined) delete process.env.COMMUNITY_VERIFY_MODE;
+        else process.env.COMMUNITY_VERIFY_MODE = prev;
+      }
+    });
+  });
 });

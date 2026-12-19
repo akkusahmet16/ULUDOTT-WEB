@@ -23,8 +23,15 @@ async function mutate(path: string, body?: unknown) {
     );
   }
 }
-export function LoginForm() {
+export function LoginForm({
+  allowPanelPassword = true,
+}: {
+  allowPanelPassword?: boolean;
+}) {
   const router = useRouter(),
+    [mode, setMode] = useState<"mfa" | "panel">(
+      allowPanelPassword ? "panel" : "mfa",
+    ),
     [error, setError] = useState(""),
     [pending, setPending] = useState(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -34,9 +41,17 @@ export function LoginForm() {
     setError("");
     setPending(true);
     try {
-      await mutate("/api/admin/login", {
-        password: data.get("password"),
-      });
+      const payload =
+        mode === "mfa"
+          ? {
+              email: data.get("email"),
+              password: data.get("password"),
+              mfaCode: data.get("mfaCode"),
+            }
+          : {
+              password: data.get("password"),
+            };
+      await mutate("/api/admin/login", payload);
       form.reset();
       router.refresh();
     } catch (e) {
@@ -47,10 +62,56 @@ export function LoginForm() {
   }
   return (
     <form onSubmit={submit}>
-      <p>Yönetim paneli için özel şifreyi girin.</p>
+      {allowPanelPassword && (
+        <div role="tablist" aria-label="Giriş yöntemi">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "mfa"}
+            disabled={pending}
+            onClick={() => {
+              setError("");
+              setMode("mfa");
+            }}
+          >
+            Yönetici hesabı (MFA)
+          </button>{" "}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "panel"}
+            disabled={pending}
+            onClick={() => {
+              setError("");
+              setMode("panel");
+            }}
+          >
+            Panel şifresi
+          </button>
+        </div>
+      )}
+      <p>
+        {mode === "mfa"
+          ? "Yönetici e-postanızı, şifrenizi ve doğrulayıcı/kurtarma kodunuzu girin."
+          : "Yönetim paneli için özel şifreyi girin."}
+      </p>
+      {mode === "mfa" && (
+        <p>
+          <label>
+            E-posta{" "}
+            <input
+              name="email"
+              type="email"
+              autoComplete="username"
+              required
+              maxLength={254}
+            />
+          </label>
+        </p>
+      )}
       <p>
         <label>
-          Özel şifre{" "}
+          {mode === "mfa" ? "Şifre" : "Özel şifre"}{" "}
           <input
             name="password"
             type="password"
@@ -60,6 +121,21 @@ export function LoginForm() {
           />
         </label>
       </p>
+      {mode === "mfa" && (
+        <p>
+          <label>
+            MFA / Kurtarma kodu{" "}
+            <input
+              name="mfaCode"
+              type="text"
+              autoComplete="one-time-code"
+              required
+              minLength={6}
+              maxLength={64}
+            />
+          </label>
+        </p>
+      )}
       <p role="alert">{error}</p>
       <button disabled={pending}>
         {pending ? "Doğrulanıyor…" : "Giriş yap"}

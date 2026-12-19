@@ -27,7 +27,11 @@ export default async function AdminPage() {
           </div>
           <section className={styles.loginCard} aria-label="Yönetim girişi">
             <h2>Yönetim paneli</h2>
-            <LoginForm />
+            <LoginForm
+              allowPanelPassword={
+                process.env.ADMIN_ALLOW_PANEL_PASSWORD !== "false"
+              }
+            />
           </section>
         </div>
       </main>
