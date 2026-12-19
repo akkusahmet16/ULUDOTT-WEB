@@ -50,7 +50,7 @@ export async function fetchSksRoster(
   username = process.env.BUU_SKS_USERNAME,
   password = process.env.BUU_SKS_PASSWORD,
   periodId = process.env.BUU_SKS_PERIOD_ID ?? "1245",
-): Promise<SksMemberRecord[]> {
+): Promise<{ parsedMembers: SksMemberRecord[]; skippedRows: number }> {
   if (!username?.trim() || !password) {
     throw new Error(
       "SKS_CREDENTIALS_MISSING: BUU_SKS_USERNAME and BUU_SKS_PASSWORD must be configured",
@@ -142,10 +142,12 @@ export async function fetchSksRoster(
   const rows = [...tbody.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)];
 
   const parsedMembers: SksMemberRecord[] = [];
+  let skippedRows = 0;
   for (const row of rows) {
     const cells = [...row[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map(
       (m) => decodeEntities(m[1].replace(/<[^>]+>/g, "").trim()),
     );
+    if (cells.length === 0) continue; // header row with <th> only
     // Cells: [0: Aday, 1: Adı Soyadı, 2: Fakülte/Bölüm, 3: Email, 4: Kayıt Tarihi]
     if (cells.length >= 5 && cells[1] && cells[3]) {
       const email = cells[3].toLowerCase().trim();
@@ -158,11 +160,15 @@ export async function fetchSksRoster(
           email,
           registrationDate: cells[4] || "",
         });
+      } else {
+        skippedRows++;
       }
+    } else {
+      skippedRows++;
     }
   }
 
-  return parsedMembers;
+  return { parsedMembers, skippedRows };
 }
 
 export async function syncSksMembers(
@@ -170,7 +176,11 @@ export async function syncSksMembers(
   password?: string,
   periodId?: string,
 ): Promise<SyncSksResult> {
-  const members = await fetchSksRoster(username, password, periodId);
+  const { parsedMembers: members, skippedRows } = await fetchSksRoster(
+    username,
+    password,
+    periodId,
+  );
 
   if (members.length === 0) {
     return {
@@ -216,29 +226,35 @@ export async function syncSksMembers(
       count++;
     }
 
-    const revokedRows = await tx
-      .update(communityMembers)
-      .set({ status: "revoked", lastSyncedAt: new Date() })
-      .where(
-        and(
-          eq(communityMembers.period, syncPeriod),
-          eq(communityMembers.status, "active"),
-          notInArray(communityMembers.email, activeEmails),
-        ),
-      )
-      .returning({ id: communityMembers.id });
-
-    deactivated = revokedRows.length;
-    for (const row of revokedRows) {
-      await tx
-        .update(memberCardGrants)
-        .set({ status: "revoked" })
+    if (skippedRows === 0) {
+      const revokedRows = await tx
+        .update(communityMembers)
+        .set({ status: "revoked", lastSyncedAt: new Date() })
         .where(
           and(
-            eq(memberCardGrants.memberId, row.id),
-            eq(memberCardGrants.status, "active"),
+            eq(communityMembers.period, syncPeriod),
+            eq(communityMembers.status, "active"),
+            notInArray(communityMembers.email, activeEmails),
           ),
-        );
+        )
+        .returning({ id: communityMembers.id });
+
+      deactivated = revokedRows.length;
+      for (const row of revokedRows) {
+        await tx
+          .update(memberCardGrants)
+          .set({ status: "revoked" })
+          .where(
+            and(
+              eq(memberCardGrants.memberId, row.id),
+              eq(memberCardGrants.status, "active"),
+            ),
+          );
+      }
+    } else {
+      console.warn(
+        `[sks-sync] ${skippedRows} satır ayrıştırılamadı; kısmi liste riski nedeniyle otomatik iptal atlandı.`,
+      );
     }
   });
 

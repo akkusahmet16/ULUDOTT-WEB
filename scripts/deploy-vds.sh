@@ -89,20 +89,18 @@ if [ -d ".next/standalone" ]; then
 
   mkdir -p "$PERSISTENT_UPLOADS_DIR"
   if [ -L ".next/standalone/public/uploads" ]; then
-    echo "    ✓ Kalıcı uploads symlink korundu: $(readlink -f .next/standalone/public/uploads)"
-  elif [ -d ".next/standalone/public/uploads" ]; then
-    cp -an .next/standalone/public/uploads/. "$PERSISTENT_UPLOADS_DIR/"
-    if [ -d "public/uploads" ]; then
-      cp -an public/uploads/. .next/standalone/public/uploads/
-    fi
-    echo "    ✓ Mevcut runtime uploads korundu (yedek kopya: $PERSISTENT_UPLOADS_DIR)."
-  else
-    ln -s "$PERSISTENT_UPLOADS_DIR" .next/standalone/public/uploads
-    echo "    ✓ Kalıcı uploads dizini bağlandı: $PERSISTENT_UPLOADS_DIR"
+    echo "    ! Eski uploads symlink kaldırılıyor; gerçek dizin ve ULUDOTT_UPLOADS_DIR kullanılmalı."
+    rm -f .next/standalone/public/uploads
   fi
+  mkdir -p .next/standalone/public/uploads
   if [ -d "public/uploads" ]; then
     cp -an public/uploads/. "$PERSISTENT_UPLOADS_DIR/"
+    cp -an public/uploads/. .next/standalone/public/uploads/
   fi
+  if [ -d "$PERSISTENT_UPLOADS_DIR" ]; then
+    cp -an .next/standalone/public/uploads/. "$PERSISTENT_UPLOADS_DIR/"
+  fi
+  echo "    ✓ Uploads gerçek dizin olarak korundu; runtime.env içinde ULUDOTT_UPLOADS_DIR=$PERSISTENT_UPLOADS_DIR ayarlı olmalıdır."
 fi
 
 # 8. Servisleri yeniden başlat ve aktif olduklarını doğrula

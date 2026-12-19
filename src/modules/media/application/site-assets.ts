@@ -202,6 +202,12 @@ function isSafeRelativeSegments(segments: string[]): boolean {
   return segments.length > 0;
 }
 
+function getExternalUploadsDir(): string | null {
+  const configured = process.env.ULUDOTT_UPLOADS_DIR?.trim();
+  if (!configured || !configured.startsWith("/")) return null;
+  return resolve(configured);
+}
+
 export async function uploadSiteAsset(
   scope: SiteAssetScope,
   file: File,
@@ -240,7 +246,10 @@ export async function uploadSiteAsset(
 
   const buffer = Buffer.from(await file.arrayBuffer());
 
-  const targetDir = join(root, "uploads", uploadFolder);
+  const externalUploadsDir = publicRoot ? null : getExternalUploadsDir();
+  const targetDir = externalUploadsDir
+    ? join(externalUploadsDir, uploadFolder)
+    : join(root, "uploads", uploadFolder);
   await mkdir(targetDir, { recursive: true, mode: 0o755 });
 
   // 1. PDF / Belge yüklemesi (Sıkı AND doğrulaması: uzantı + MIME + %PDF- sihirli baytları)
@@ -415,8 +424,32 @@ export async function deleteSiteAsset(
     throw Error("Yalnızca medya ve belge dosyaları silinebilir");
   }
 
-  const candidateRoots = getConfiguredRoots(publicRoot);
+  const externalUploadsDir = publicRoot ? null : getExternalUploadsDir();
   let deletedAny = false;
+
+  if (externalUploadsDir && path.startsWith("/uploads/")) {
+    const relativeUnderUploads = path.slice("/uploads".length);
+    try {
+      const resolved = await resolveSafeAssetFile(
+        relativeUnderUploads,
+        externalUploadsDir,
+      );
+      if (resolved.stat.isSymbolicLink()) {
+        throw Error("Sembolik bağlantılar silinemez");
+      }
+      if (resolved.stat.isDirectory()) {
+        throw Error("Klasörler doğrudan silinemez, yalnızca dosyalar silinebilir");
+      }
+      await unlink(resolved.fullPath);
+      deletedAny = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
+    }
+  }
+
+  const candidateRoots = getConfiguredRoots(publicRoot);
 
   for (const rootDir of candidateRoots) {
     let resolved: { fullPath: string; stat: Awaited<ReturnType<typeof lstat>> };
@@ -489,12 +522,30 @@ export async function assertSiteAsset(
   )
     throw Error("İzin verilmeyen medya yolu");
   try {
-    const root = resolveUploadRoot(publicRoot);
+    const externalUploadsDir =
+      arguments.length >= 4 ? null : getExternalUploadsDir();
     let stat;
-    try {
-      stat = await checkedFile(normalizedPath, root);
-    } catch {
-      stat = await checkedFile(normalizedPath, publicRoot);
+    if (externalUploadsDir && normalizedPath.startsWith("/uploads/")) {
+      try {
+        stat = await checkedFile(
+          normalizedPath.slice("/uploads".length),
+          externalUploadsDir,
+        );
+      } catch {
+        const root = resolveUploadRoot(publicRoot);
+        try {
+          stat = await checkedFile(normalizedPath, root);
+        } catch {
+          stat = await checkedFile(normalizedPath, publicRoot);
+        }
+      }
+    } else {
+      const root = resolveUploadRoot(publicRoot);
+      try {
+        stat = await checkedFile(normalizedPath, root);
+      } catch {
+        stat = await checkedFile(normalizedPath, publicRoot);
+      }
     }
     if (!stat.isFile())
       throw Error("Dosya yok");

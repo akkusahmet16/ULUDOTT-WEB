@@ -3,6 +3,7 @@ import { CACHE_TAGS } from "../../../../lib/cache/tags.ts";
 import { z } from "zod";
 import { verifyCsrf } from "../../../../lib/auth/csrf";
 import { readJson } from "../../../../lib/http/read-json";
+import { extractClientIp } from "../../../../lib/security/client-ip";
 import { privateHeaders } from "../../../../modules/forms/application/admin-http";
 import { gameError } from "../../../../modules/games/application/game-http";
 import { approvePublicationName } from "../../../../modules/games/application/credit-consent-service";
@@ -23,6 +24,7 @@ export async function POST(req: Request) {
       d.publicationName,
       d.consent,
       d.expectedRevision,
+      extractClientIp(req),
     );
     revalidateTag(CACHE_TAGS.games, { expire: 0 });
     return Response.json(result, { headers: privateHeaders });

@@ -67,7 +67,9 @@ trap 'exit 143' TERM
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 rand="${raw_temporary##*-}"
-prefix="uludott-pg-${env_label}-${db_label}"
+env_tag="${#env_label}_${env_label}"
+db_tag="${#db_label}_${db_label}"
+prefix="uludott-pg-${env_tag}--${db_tag}"
 ext=".dump"
 if [[ -n "${AGE_RECIPIENT:-}" ]]; then
   ext=".dump.age"
@@ -116,7 +118,7 @@ checksum_temporary=''
 # eski normal dosya çiftleri temizlenir. Başka DB/ortam/dizin veya symlink silinmez.
 pruned=0
 ext_regex="${ext//./\\.}"
-retention_regex="^uludott-pg-${env_label}-${db_label}-[0-9]{8}T[0-9]{6}Z-[a-zA-Z0-9]{6}${ext_regex}$"
+retention_regex="^uludott-pg-${env_tag}--${db_tag}-[0-9]{8}T[0-9]{6}Z-[a-zA-Z0-9]{6}${ext_regex}$"
 retention_list=$(mktemp "$target/.uludott-retention-XXXXXX")
 find "$target" -mindepth 1 -maxdepth 1 -type f -name "${prefix}-*${ext}" -mtime "+$BACKUP_RETENTION_DAYS" -print0 >"$retention_list"
 while IFS= read -r -d '' candidate; do

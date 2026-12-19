@@ -94,6 +94,10 @@ export async function buildSubmissionRequestHash(
       byteSize: u.byteSize,
       sha256: u.sha256,
     }));
+  if (manifest.length === 0) {
+    // Preserve backward-compatible hash format for pre-deploy file-free retries.
+    return tokenHash(canonicalJson({ answers, versionId }));
+  }
   return tokenHash(canonicalJson({ answers, versionId, files: manifest }));
 }
 
@@ -108,6 +112,7 @@ export async function submitForm(
   const preparedUploads = files.size > 0 ? await prepareValidatedUploads(files) : [];
   const uploadedKeys: string[] = [];
   let persistedFiles = false;
+  const replayState = { replayed: false };
   try {
     for (const upload of preparedUploads) {
       await putPrivate(upload.objectKey, upload.bytes, upload.mimeType);
@@ -117,10 +122,15 @@ export async function submitForm(
       const outcome = await submitFormInTransaction(tx, slug, input, key, {
         ...context,
         preparedUploads,
+        replayState,
       });
       return outcome;
     });
-    persistedFiles = true;
+    if (replayState.replayed && uploadedKeys.length > 0) {
+      await Promise.allSettled(uploadedKeys.map(removePrivate));
+    } else {
+      persistedFiles = true;
+    }
     return result;
   } catch (error) {
     if (!persistedFiles && uploadedKeys.length > 0) {
@@ -141,6 +151,7 @@ export async function submitFormInTransaction(
     files?: Map<string, File>;
     uploadedKeys?: string[];
     preparedUploads?: PreparedUpload[];
+    replayState?: { replayed: boolean };
   },
 ): Promise<Receipt> {
   z.string()
@@ -228,6 +239,7 @@ export async function submitFormInTransaction(
         ),
       );
     if (!exists) throw new SubmissionError(410, "Başvuru artık saklanmıyor");
+    if (context.replayState) context.replayState.replayed = true;
     return receiptSchema.parse(decryptReplay(prior.responseEncrypted, scope));
   }
   if (prior) await tx.delete(idempotencyRecords).where(where);

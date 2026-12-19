@@ -43,10 +43,16 @@ function isValidSegment(seg: string): boolean {
 
 function getUploadRoots(): string[] {
   const cwd = process.cwd();
-  return [
+  const roots: string[] = [];
+  const configured = process.env.ULUDOTT_UPLOADS_DIR?.trim();
+  if (configured && configured.startsWith("/")) {
+    roots.push(configured);
+  }
+  roots.push(
     join(cwd, "public", "uploads"),
     join(cwd, ".next", "standalone", "public", "uploads"),
-  ];
+  );
+  return roots;
 }
 
 function resolveUploadFile(segments: string[]): ResolvedFile | null {

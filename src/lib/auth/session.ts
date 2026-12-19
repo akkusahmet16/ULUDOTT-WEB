@@ -53,7 +53,24 @@ export const authCookies = {
     return getAuthCookiePolicy().secure;
   },
 };
-export const SESSION_COOKIE = getSessionCookieName();
+function safeInitialCookiePolicy() {
+  const rawUrl = process.env.APP_URL;
+  if (rawUrl) {
+    try {
+      return authCookiePolicy(rawUrl);
+    } catch {
+      // Defer strict validation to request-time getAuthCookiePolicy().
+    }
+  }
+  return authCookiePolicy(
+    process.env.NODE_ENV === "production"
+      ? "https://uludott.invalid"
+      : "http://127.0.0.1:3000",
+  );
+}
+
+export const SESSION_COOKIE = safeInitialCookiePolicy().sessionName;
+export { safeInitialCookiePolicy };
 export const cookieOptions = {
   httpOnly: true,
   get secure() {

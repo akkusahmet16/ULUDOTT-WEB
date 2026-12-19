@@ -56,13 +56,14 @@ export type UlujamReceipt = z.infer<typeof ulujamReceiptSchema>;
 export async function submitUlujam(
   raw: unknown,
   key: string,
+  clientIp = "global",
 ): Promise<UlujamReceipt> {
   const input = envelope.parse(raw);
   z.string()
     .regex(/^[A-Za-z0-9_-]{16,200}$/)
     .parse(key);
-  await teamRate("ulujam_submit", "global", 120);
-  if (input.teamId) await teamRate("team_join", input.teamId, 20);
+  await teamRate("ulujam_submit", clientIp, 120);
+  if (input.teamId) await teamRate("team_join", `${input.teamId}:${clientIp}`, 20);
   const hash = tokenHash(canonicalJson(input));
   return withTransaction(async (tx) => {
     const [form] = await tx
@@ -83,8 +84,10 @@ export async function submitUlujam(
         eq(idempotencyRecords.scope, scope),
         eq(idempotencyRecords.keyHash, tokenHash(key)),
       );
+    const [{ now }] = await tx.execute(sql`select clock_timestamp() as now`);
+    const currentTime = new Date(now as string);
     const [prior] = await tx.select().from(idempotencyRecords).where(where);
-    if (prior && prior.expiresAt > new Date()) {
+    if (prior && prior.expiresAt > currentTime) {
       if (prior.requestHash !== hash)
         throw new SubmissionError(
           409,

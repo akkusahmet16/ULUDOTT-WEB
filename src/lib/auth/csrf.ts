@@ -4,11 +4,11 @@ import { authKey } from "../config/auth.ts";
 import { loadServerConfig } from "../config/server.ts";
 import { equal, randomToken, tokenHash } from "./crypto.ts";
 import {
-  authCookies,
   getCsrfCookieName,
   getSessionCookieName,
+  safeInitialCookiePolicy,
 } from "./session.ts";
-export const CSRF_COOKIE = authCookies.csrfName;
+export const CSRF_COOKIE = safeInitialCookiePolicy().csrfName;
 export { getCsrfCookieName };
 const CSRF_TTL_SECONDS = 3600;
 const CSRF_REUSE_MIN_REMAINING_SECONDS = 60;

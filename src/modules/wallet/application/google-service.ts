@@ -128,45 +128,113 @@ export async function planGooglePassSync(
   }
 }
 
+const passWriteChains = new Map<string, Promise<unknown>>();
+
+async function serializePassWrite<T>(
+  passId: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  const prev = passWriteChains.get(passId) ?? Promise.resolve();
+  const next = prev.then(task, task);
+  const tail = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  passWriteChains.set(passId, tail);
+  try {
+    return await next;
+  } finally {
+    if (passWriteChains.get(passId) === tail) {
+      passWriteChains.delete(passId);
+    }
+  }
+}
+
 async function applyGooglePassSyncPlan(plan: GooglePassSyncPlan): Promise<string | null> {
   if (plan.kind === "skip") return null;
-  if (plan.kind === "error") {
-    await withTransaction(async (tx) => {
-      await tx.execute(
-        sql`update wallet_passes set status=${plan.cardStatus === "active" ? (plan.code === "GOOGLE_CONFIG_UNAVAILABLE" ? "pending" : "failed") : "revoked"},last_error_code=${plan.code},updated_at=clock_timestamp() where id=${plan.passId}::uuid`,
-      );
-    });
-    return plan.code;
-  }
-  try {
-    const config = loadGoogleConfig();
-    const adapter = new GoogleWalletAdapter(config);
-    if (plan.kind === "upsert") {
-      await adapter.upsertPass(plan.projection, plan.revision);
-    } else {
-      await adapter.deactivatePass(plan.objectId, plan.erased);
+  return serializePassWrite(plan.passId, async () => {
+    if (plan.kind === "error") {
+      await withTransaction(async (tx) => {
+        await tx.execute(
+          sql`update wallet_passes set status=${plan.cardStatus === "active" ? (plan.code === "GOOGLE_CONFIG_UNAVAILABLE" ? "pending" : "failed") : "revoked"},last_error_code=${plan.code},updated_at=clock_timestamp() where id=${plan.passId}::uuid`,
+        );
+      });
+      return plan.code;
     }
-    await withTransaction(async (tx) => {
-      await tx.execute(
-        sql`update wallet_passes set status=${plan.cardStatus === "active" ? "ready" : "revoked"},provider_state=${plan.cardStatus === "active" ? "active" : "revoked"},revision=${plan.revision},synced_revision=${plan.revision},last_error_code=null,updated_at=clock_timestamp() where id=${plan.passId}::uuid and revision<=${plan.revision}`,
-      );
-    });
-    return null;
-  } catch (error) {
-    const code =
-      error instanceof GoogleWalletError
-        ? error.code
-        : error instanceof Error &&
-            error.message === "GOOGLE_CONFIG_UNAVAILABLE"
-          ? "GOOGLE_CONFIG_UNAVAILABLE"
-          : "GOOGLE_UNAVAILABLE";
-    await withTransaction(async (tx) => {
-      await tx.execute(
-        sql`update wallet_passes set status=${plan.cardStatus === "active" ? (code === "GOOGLE_CONFIG_UNAVAILABLE" ? "pending" : "failed") : "revoked"},last_error_code=${code},updated_at=clock_timestamp() where id=${plan.passId}::uuid and revision<=${plan.revision}`,
-      );
-    });
-    return code;
-  }
+    try {
+      const config = loadGoogleConfig();
+      const adapter = new GoogleWalletAdapter(config);
+      if (plan.kind === "upsert") {
+        // Re-check desired state right before contacting Google so a stale upsert
+        // cannot overwrite a newer revocation or erasure.
+        const [latest] = await withTransaction(async (tx) => {
+          const rows = await tx.execute(
+            sql`select c.status,c.erased,c.revision from wallet_passes wp join cards c on c.id=wp.card_id where wp.id=${plan.passId}::uuid`,
+          );
+          return rows as unknown as Array<{
+            status: string;
+            erased: boolean;
+            revision: number;
+          }>;
+        });
+        if (!latest || latest.status !== "active" || latest.erased) {
+          await adapter.deactivatePass(plan.objectId, latest?.erased ?? true);
+          await withTransaction(async (tx) => {
+            await tx.execute(
+              sql`update wallet_passes set status='revoked',provider_state='revoked',last_error_code=null,updated_at=clock_timestamp() where id=${plan.passId}::uuid`,
+            );
+          });
+          return null;
+        }
+        if (latest.revision > plan.revision) {
+          return null;
+        }
+        await adapter.upsertPass(plan.projection, plan.revision);
+        // Confirm the card remained active at this revision after the HTTP call completed.
+        const [postCheck] = await withTransaction(async (tx) => {
+          const rows = await tx.execute(
+            sql`select c.status,c.erased,c.revision from wallet_passes wp join cards c on c.id=wp.card_id where wp.id=${plan.passId}::uuid`,
+          );
+          return rows as unknown as Array<{
+            status: string;
+            erased: boolean;
+            revision: number;
+          }>;
+        });
+        if (!postCheck || postCheck.status !== "active" || postCheck.erased) {
+          await adapter.deactivatePass(plan.objectId, postCheck?.erased ?? true);
+          await withTransaction(async (tx) => {
+            await tx.execute(
+              sql`update wallet_passes set status='revoked',provider_state='revoked',last_error_code=null,updated_at=clock_timestamp() where id=${plan.passId}::uuid`,
+            );
+          });
+          return null;
+        }
+      } else {
+        await adapter.deactivatePass(plan.objectId, plan.erased);
+      }
+      await withTransaction(async (tx) => {
+        await tx.execute(
+          sql`update wallet_passes set status=${plan.cardStatus === "active" ? "ready" : "revoked"},provider_state=${plan.cardStatus === "active" ? "active" : "revoked"},revision=${plan.revision},synced_revision=${plan.revision},last_error_code=null,updated_at=clock_timestamp() where id=${plan.passId}::uuid and revision<=${plan.revision}`,
+        );
+      });
+      return null;
+    } catch (error) {
+      const code =
+        error instanceof GoogleWalletError
+          ? error.code
+          : error instanceof Error &&
+              error.message === "GOOGLE_CONFIG_UNAVAILABLE"
+            ? "GOOGLE_CONFIG_UNAVAILABLE"
+            : "GOOGLE_UNAVAILABLE";
+      await withTransaction(async (tx) => {
+        await tx.execute(
+          sql`update wallet_passes set status=${plan.cardStatus === "active" ? (code === "GOOGLE_CONFIG_UNAVAILABLE" ? "pending" : "failed") : "revoked"},last_error_code=${code},updated_at=clock_timestamp() where id=${plan.passId}::uuid and revision<=${plan.revision}`,
+        );
+      });
+      return code;
+    }
+  });
 }
 
 export async function syncGooglePass(

@@ -96,7 +96,7 @@ export async function teamRequest(
       ...(d.password ? { password: d.password } : {}),
     };
     const idempotencyKey = d.idempotencyKey;
-    return Response.json(await submitUlujam(input, idempotencyKey), {
+    return Response.json(await submitUlujam(input, idempotencyKey, clientIp), {
       status: 201,
       headers,
     });

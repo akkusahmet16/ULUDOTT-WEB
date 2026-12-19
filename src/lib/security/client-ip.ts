@@ -20,8 +20,14 @@ export function extractClientIp(request: Request): string {
 
   const forwarded = request.headers.get("x-forwarded-for");
   if (forwarded) {
-    const first = forwarded.split(",")[0] ?? null;
-    const parsed = parseIpCandidate(first);
+    // Prefer the rightmost hop appended by the nearest trusted reverse proxy
+    // rather than the spoofable leftmost client-supplied value.
+    const hops = forwarded
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const rightmost = hops.at(-1) ?? null;
+    const parsed = parseIpCandidate(rightmost);
     if (parsed) return parsed;
   }
 

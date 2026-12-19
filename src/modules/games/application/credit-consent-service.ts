@@ -63,9 +63,10 @@ export async function approvePublicationName(
   name: string,
   consent: boolean,
   expectedRevision?: number,
+  clientIp = "unknown",
 ) {
   tokenSchema.parse(token);
-  await teamRate("credit_consent", token, 20);
+  await teamRate("credit_consent", `${token}:${clientIp}`, 20);
   const initial = await creditByToken(token);
   if (consent) publicationName.parse(name);
   z.boolean().parse(consent);

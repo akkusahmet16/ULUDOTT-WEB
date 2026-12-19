@@ -167,7 +167,7 @@ describe("client IP extraction", () => {
           headers: { "x-forwarded-for": "198.51.100.4, 10.0.0.1" },
         }),
       ),
-    ).toBe("198.51.100.4");
+    ).toBe("10.0.0.1");
     expect(
       extractClientIp(
         new Request("https://uludott.com.tr", {
