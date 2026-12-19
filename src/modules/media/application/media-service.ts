@@ -46,20 +46,35 @@ export async function uploadMedia(
     throw new Error("Dosya boyutu sınırı");
   const written: string[] = [];
   try {
+    const bytes = Buffer.from(await file.arrayBuffer()),
+      kind = validateMedia(bytes, file.type);
+    if (purpose === "event-poster") await requireEventPosterDimensions(bytes, file.type);
+    const outputs = await processImage(bytes, kind === "heic");
+    const id = randomUUID(),
+      originalKey = `originals/${randomUUID()}`;
+    // PUT zaman aşımı sonrası nesne oluşmuş olabilir; cleanup'a PUT'tan önce ekle.
+    written.push(originalKey);
+    await putPrivate(originalKey, bytes, file.type);
+    const uploadedVariants: Array<{
+      key: string;
+      format: string;
+      width: number;
+      height: number;
+      mimeType: string;
+    }> = [];
+    for (const v of outputs) {
+      const key = `variants/${randomUUID()}.${v.format}`;
+      written.push(key);
+      await putPrivate(key, v.data, v.mimeType);
+      uploadedVariants.push({
+        key,
+        format: v.format,
+        width: v.width,
+        height: v.height,
+        mimeType: v.mimeType,
+      });
+    }
     return await withTransaction(async (tx) => {
-      const lock = await tx.execute(
-        sql`select pg_try_advisory_xact_lock(52891475) as acquired`,
-      );
-      if (!lock[0]?.acquired) throw new Error("Medya işleme meşgul");
-      const bytes = Buffer.from(await file.arrayBuffer()),
-        kind = validateMedia(bytes, file.type);
-      if (purpose === "event-poster") await requireEventPosterDimensions(bytes, file.type);
-      const outputs = await processImage(bytes, kind === "heic");
-      const id = randomUUID(),
-        originalKey = `originals/${randomUUID()}`;
-      // PUT zaman aşımı sonrası nesne oluşmuş olabilir; cleanup'a PUT'tan önce ekle.
-      written.push(originalKey);
-      await putPrivate(originalKey, bytes, file.type);
       const [row] = await tx
         .insert(mediaAssets)
         .values({
@@ -71,13 +86,10 @@ export async function uploadMedia(
           status: "ready",
         })
         .returning();
-      for (const v of outputs) {
-        const key = `variants/${randomUUID()}.${v.format}`;
-        written.push(key);
-        await putPrivate(key, v.data, v.mimeType);
+      for (const v of uploadedVariants) {
         await tx.insert(mediaVariants).values({
           assetId: id,
-          objectKey: key,
+          objectKey: v.key,
           purpose: `${purpose}-${v.format}`,
           width: v.width,
           height: v.height,
@@ -137,11 +149,14 @@ export async function publishVariant(
     if (!a || a.status !== "ready" || !a.altText?.trim())
       throw new Error("Medya yayına uygun değil");
     const all = await variants(tx, a.id);
+    const mimeSet = new Set(all.map((v) => v.mimeType));
+    const webpVariant = all.find((v) => v.mimeType === "image/webp");
     if (
       all.length !== 3 ||
-      all.some(
-        (v) => !["image/webp", "image/avif", "image/jpeg"].includes(v.mimeType),
-      )
+      !mimeSet.has("image/webp") ||
+      !mimeSet.has("image/avif") ||
+      !mimeSet.has("image/jpeg") ||
+      !webpVariant
     )
       throw new Error("Medya yayına uygun değil");
     await tx
@@ -155,7 +170,7 @@ export async function publishVariant(
       { type: "media", id: a.id },
       { changedFields: ["media"] },
     );
-    return `/media/${all.find((v) => v.mimeType === "image/webp")!.id}`;
+    return `/media/${webpVariant.id}`;
   });
 }
 export async function getPublicVariant(id: string) {

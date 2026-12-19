@@ -340,7 +340,13 @@ export function SiteAssetPicker({
             >
               <span>[PDF] BELGESİ</span>
               <a
-                href={value}
+                href={
+                  value.startsWith("/") && !value.startsWith("//")
+                    ? value
+                    : /^https?:\/\//i.test(value)
+                      ? value
+                      : "#"
+                }
                 target="_blank"
                 rel="noreferrer"
                 style={{ color: "var(--color-edb2e4)", textDecoration: "underline" }}

@@ -13,6 +13,30 @@ interface FanzinDownloadButtonProps {
   readonly children: ReactNode;
 }
 
+function isSafeDownloadHref(href: string): boolean {
+  const trimmed = href.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f\\]/u.test(trimmed)) return false;
+  if (trimmed.startsWith("/")) {
+    return !trimmed.startsWith("//");
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function buildDownloadUrl(href: string): string {
+  const trimmed = href.trim();
+  if (!isSafeDownloadHref(trimmed)) return "#";
+  const hashIndex = trimmed.indexOf("#");
+  const base = hashIndex >= 0 ? trimmed.slice(0, hashIndex) : trimmed;
+  const fragment = hashIndex >= 0 ? trimmed.slice(hashIndex) : "";
+  const separator = base.includes("?") ? "&" : "?";
+  return `${base}${separator}download=1&tracked=1${fragment}`;
+}
+
 export function FanzinDownloadButton({
   href,
   download,
@@ -22,11 +46,13 @@ export function FanzinDownloadButton({
   title,
   children,
 }: FanzinDownloadButtonProps) {
-  const downloadUrl = href.includes("?")
-    ? `${href}&download=1&tracked=1`
-    : `${href}?download=1&tracked=1`;
+  const downloadUrl = buildDownloadUrl(href);
 
-  const handleClick = () => {
+  const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (downloadUrl === "#") {
+      e.preventDefault();
+      return;
+    }
     trackSiteEvent(
       "download",
       `Fanzin İndir: #${issueNumber ?? 1} - ${title || "Fanzin Sayısı"}`,

@@ -1,7 +1,6 @@
-import { createReadStream, statSync, existsSync } from "node:fs";
-import { join, extname, basename } from "node:path";
+import { createReadStream, lstatSync, realpathSync } from "node:fs";
+import { join, extname, basename, sep } from "node:path";
 import { Readable } from "node:stream";
-import { recordEvent } from "../../../modules/admin/application/analytics-service";
 
 export const runtime = "nodejs";
 
@@ -24,42 +23,192 @@ const MIME_TYPES: Record<string, string> = {
 interface ResolvedFile {
   filePath: string;
   size: number;
+  ext: string;
+  contentType: string;
+}
+
+function isValidSegment(seg: string): boolean {
+  if (!seg || seg.startsWith(".")) return false;
+  if (
+    seg.includes("..") ||
+    seg.includes("/") ||
+    seg.includes("\\") ||
+    seg.includes("\0") ||
+    /[\u0000-\u001f\u007f]/u.test(seg)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function getUploadRoots(): string[] {
+  const cwd = process.cwd();
+  return [
+    join(cwd, "public", "uploads"),
+    join(cwd, ".next", "standalone", "public", "uploads"),
+  ];
 }
 
 function resolveUploadFile(segments: string[]): ResolvedFile | null {
   for (const seg of segments) {
-    if (seg.includes("..") || seg.includes("/") || seg.includes("\\") || seg.includes("\0")) {
+    if (!isValidSegment(seg)) {
       return null;
     }
   }
 
-  const relativePath = segments.map((s) => decodeURIComponent(s)).join("/");
-  const cwd = process.cwd();
-  const candidatePaths = [
-    join(cwd, "public", "uploads", relativePath),
-    join(cwd, "uploads", relativePath),
-    join(cwd, "..", "public", "uploads", relativePath),
-    join(cwd, "..", "uploads", relativePath),
-    join(cwd, "..", "..", "public", "uploads", relativePath),
-    join(cwd, "..", "..", "uploads", relativePath),
-    join(cwd, ".next", "standalone", "public", "uploads", relativePath),
-    join(cwd, ".next", "standalone", "uploads", relativePath),
-  ];
+  for (const root of getUploadRoots()) {
+    let realRoot: string;
+    try {
+      const rootStat = lstatSync(root);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) continue;
+      realRoot = realpathSync(root);
+    } catch {
+      continue;
+    }
 
-  for (const cand of candidatePaths) {
-    if (existsSync(cand)) {
+    let current = root;
+    let valid = true;
+    let leafStat: ReturnType<typeof lstatSync> | null = null;
+
+    for (let i = 0; i < segments.length; i++) {
+      current = join(current, segments[i]);
       try {
-        const stat = statSync(cand);
-        if (stat.isFile()) {
-          return { filePath: cand, size: stat.size };
+        const st = lstatSync(current);
+        if (st.isSymbolicLink()) {
+          valid = false;
+          break;
+        }
+        if (i === segments.length - 1) {
+          leafStat = st;
+        } else if (!st.isDirectory()) {
+          valid = false;
+          break;
         }
       } catch {
-        // ignore
+        valid = false;
+        break;
       }
     }
+
+    if (!valid || !leafStat || !leafStat.isFile()) {
+      continue;
+    }
+
+    let realTarget: string;
+    try {
+      realTarget = realpathSync(current);
+    } catch {
+      continue;
+    }
+
+    if (!realTarget.startsWith(realRoot + sep)) {
+      continue;
+    }
+
+    const ext = extname(realTarget).toLowerCase();
+    const contentType = MIME_TYPES[ext];
+    if (!contentType) {
+      return null;
+    }
+
+    return {
+      filePath: realTarget,
+      size: leafStat.size,
+      ext,
+      contentType,
+    };
   }
 
   return null;
+}
+
+function buildHeaders(
+  resolved: ResolvedFile,
+  isDownload: boolean,
+  contentLength: number,
+  extra?: Record<string, string>,
+): Record<string, string> {
+  const fileBase = basename(resolved.filePath);
+  const isSvg = resolved.ext === ".svg";
+  const forceDownload = isDownload || isSvg;
+  const safeDisposition = forceDownload
+    ? `attachment; filename="${encodeURIComponent(fileBase)}"`
+    : "inline";
+
+  const headers: Record<string, string> = {
+    "Content-Type": resolved.contentType,
+    "Content-Length": String(contentLength),
+    "Cache-Control": "public, max-age=86400, must-revalidate",
+    "Accept-Ranges": "bytes",
+    "Content-Disposition": safeDisposition,
+    "X-Content-Type-Options": "nosniff",
+    ...extra,
+  };
+
+  if (isSvg) {
+    headers["Content-Security-Policy"] = "sandbox";
+  }
+
+  return headers;
+}
+
+type ParsedRange =
+  | { kind: "none" }
+  | { kind: "invalid" }
+  | { kind: "ok"; start: number; end: number };
+
+function parseByteRange(rangeHeader: string | null, totalSize: number): ParsedRange {
+  if (!rangeHeader) return { kind: "none" };
+  const trimmed = rangeHeader.trim();
+  if (!trimmed.toLowerCase().startsWith("bytes=")) {
+    return { kind: "none" };
+  }
+
+  const spec = trimmed.slice(6).trim();
+  if (!spec || spec.includes(",")) {
+    return { kind: "invalid" };
+  }
+
+  const match = /^(\d*)-(\d*)$/.exec(spec);
+  if (!match) {
+    return { kind: "invalid" };
+  }
+
+  const [, startStr, endStr] = match;
+  if (!startStr && !endStr) {
+    return { kind: "invalid" };
+  }
+
+  if (totalSize <= 0) {
+    return { kind: "invalid" };
+  }
+
+  // Suffix range: bytes=-N
+  if (!startStr && endStr) {
+    const suffixLength = Number.parseInt(endStr, 10);
+    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) {
+      return { kind: "invalid" };
+    }
+    const start = Math.max(totalSize - suffixLength, 0);
+    return { kind: "ok", start, end: totalSize - 1 };
+  }
+
+  const start = Number.parseInt(startStr, 10);
+  if (!Number.isSafeInteger(start) || start < 0 || start >= totalSize) {
+    return { kind: "invalid" };
+  }
+
+  if (!endStr) {
+    return { kind: "ok", start, end: totalSize - 1 };
+  }
+
+  const rawEnd = Number.parseInt(endStr, 10);
+  if (!Number.isSafeInteger(rawEnd) || rawEnd < start) {
+    return { kind: "invalid" };
+  }
+
+  const end = Math.min(rawEnd, totalSize - 1);
+  return { kind: "ok", start, end };
 }
 
 export async function GET(
@@ -77,66 +226,34 @@ export async function GET(
       return new Response("File not found", { status: 404 });
     }
 
-    const ext = extname(resolved.filePath).toLowerCase();
-    const contentType = MIME_TYPES[ext] || "application/octet-stream";
     const totalSize = resolved.size;
-
     const url = new URL(request.url);
     const isDownload = url.searchParams.has("download");
-    const fileBase = basename(resolved.filePath);
-    const contentDisposition = isDownload
-      ? `attachment; filename="${encodeURIComponent(fileBase)}"`
-      : "inline";
+    const parsedRange = parseByteRange(request.headers.get("range"), totalSize);
 
-    const rangeHeader = request.headers.get("range");
-
-    if (
-      isDownload &&
-      ext === ".pdf" &&
-      segments.some((s) => s.toLowerCase().includes("fanzin")) &&
-      !url.searchParams.has("tracked") &&
-      (!rangeHeader || rangeHeader.startsWith("bytes=0-"))
-    ) {
-      void recordEvent({
-        eventType: "download",
-        eventName: `Fanzin İndir: ${fileBase}`,
-        path: url.pathname,
-        userAgent: request.headers.get("user-agent") || undefined,
-        ip:
-          request.headers.get("cf-connecting-ip") ||
-          request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-          undefined,
-        metadata: {
-          fileBase,
-          source: "server_uploads_route",
+    if (parsedRange.kind === "invalid") {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          "Content-Range": `bytes */${totalSize}`,
+          "Accept-Ranges": "bytes",
+          "X-Content-Type-Options": "nosniff",
         },
-      }).catch((err) => {
-        console.error("[uploads] fanzin direct download tracking error:", err);
       });
     }
-    if (rangeHeader && rangeHeader.startsWith("bytes=")) {
-      const parts = rangeHeader.replace("bytes=", "").split("-");
-      const start = parseInt(parts[0], 10);
-      const end = parts[1] ? parseInt(parts[1], 10) : totalSize - 1;
 
-      if (!isNaN(start) && start < totalSize && end < totalSize && start <= end) {
-        const chunkSize = end - start + 1;
-        const nodeStream = createReadStream(resolved.filePath, { start, end });
-        const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+    if (parsedRange.kind === "ok") {
+      const { start, end } = parsedRange;
+      const chunkSize = end - start + 1;
+      const nodeStream = createReadStream(resolved.filePath, { start, end });
+      const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
 
-        return new Response(webStream, {
-          status: 206,
-          headers: {
-            "Content-Type": contentType,
-            "Content-Range": `bytes ${start}-${end}/${totalSize}`,
-            "Content-Length": String(chunkSize),
-            "Accept-Ranges": "bytes",
-            "Cache-Control": "public, max-age=86400, must-revalidate",
-            "Content-Disposition": contentDisposition,
-            "X-Content-Type-Options": "nosniff",
-          },
-        });
-      }
+      return new Response(webStream, {
+        status: 206,
+        headers: buildHeaders(resolved, isDownload, chunkSize, {
+          "Content-Range": `bytes ${start}-${end}/${totalSize}`,
+        }),
+      });
     }
 
     const nodeStream = createReadStream(resolved.filePath);
@@ -144,14 +261,7 @@ export async function GET(
 
     return new Response(webStream, {
       status: 200,
-      headers: {
-        "Content-Type": contentType,
-        "Content-Length": String(totalSize),
-        "Cache-Control": "public, max-age=86400, must-revalidate",
-        "Accept-Ranges": "bytes",
-        "Content-Disposition": contentDisposition,
-        "X-Content-Type-Options": "nosniff",
-      },
+      headers: buildHeaders(resolved, isDownload, totalSize),
     });
   } catch {
     return new Response(null, { status: 500 });
@@ -173,26 +283,12 @@ export async function HEAD(
       return new Response(null, { status: 404 });
     }
 
-    const ext = extname(resolved.filePath).toLowerCase();
-    const contentType = MIME_TYPES[ext] || "application/octet-stream";
-
     const url = new URL(request.url);
     const isDownload = url.searchParams.has("download");
-    const fileBase = basename(resolved.filePath);
-    const contentDisposition = isDownload
-      ? `attachment; filename="${encodeURIComponent(fileBase)}"`
-      : "inline";
 
     return new Response(null, {
       status: 200,
-      headers: {
-        "Content-Type": contentType,
-        "Content-Length": String(resolved.size),
-        "Cache-Control": "public, max-age=86400, must-revalidate",
-        "Accept-Ranges": "bytes",
-        "Content-Disposition": contentDisposition,
-        "X-Content-Type-Options": "nosniff",
-      },
+      headers: buildHeaders(resolved, isDownload, resolved.size),
     });
   } catch {
     return new Response(null, { status: 500 });

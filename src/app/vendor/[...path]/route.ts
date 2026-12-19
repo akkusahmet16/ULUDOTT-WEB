@@ -1,5 +1,5 @@
-import { createReadStream, statSync, existsSync } from "node:fs";
-import { join, extname } from "node:path";
+import { createReadStream, lstatSync, realpathSync } from "node:fs";
+import { join, extname, basename, sep } from "node:path";
 import { Readable } from "node:stream";
 
 export const runtime = "nodejs";
@@ -15,39 +15,100 @@ const MIME_TYPES: Record<string, string> = {
 interface ResolvedFile {
   filePath: string;
   size: number;
+  ext: string;
+  contentType: string;
+}
+
+function isValidSegment(seg: string): boolean {
+  if (!seg || seg.startsWith(".")) return false;
+  if (
+    seg.includes("..") ||
+    seg.includes("/") ||
+    seg.includes("\\") ||
+    seg.includes("\0") ||
+    /[\u0000-\u001f\u007f]/u.test(seg)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function getVendorRoots(): string[] {
+  const cwd = process.cwd();
+  return [
+    join(cwd, "public", "vendor"),
+    join(cwd, ".next", "standalone", "public", "vendor"),
+  ];
 }
 
 function resolveVendorFile(segments: string[]): ResolvedFile | null {
   for (const seg of segments) {
-    if (seg.includes("..") || seg.includes("/") || seg.includes("\\") || seg.includes("\0")) {
+    if (!isValidSegment(seg)) {
       return null;
     }
   }
 
-  const relativePath = segments.map((s) => decodeURIComponent(s)).join("/");
-  const cwd = process.cwd();
-  const candidatePaths = [
-    join(cwd, "public", "vendor", relativePath),
-    join(cwd, "vendor", relativePath),
-    join(cwd, "..", "public", "vendor", relativePath),
-    join(cwd, "..", "vendor", relativePath),
-    join(cwd, "..", "..", "public", "vendor", relativePath),
-    join(cwd, "..", "..", "vendor", relativePath),
-    join(cwd, ".next", "standalone", "public", "vendor", relativePath),
-    join(cwd, ".next", "standalone", "vendor", relativePath),
-  ];
+  for (const root of getVendorRoots()) {
+    let realRoot: string;
+    try {
+      const rootStat = lstatSync(root);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) continue;
+      realRoot = realpathSync(root);
+    } catch {
+      continue;
+    }
 
-  for (const cand of candidatePaths) {
-    if (existsSync(cand)) {
+    let current = root;
+    let valid = true;
+    let leafStat: ReturnType<typeof lstatSync> | null = null;
+
+    for (let i = 0; i < segments.length; i++) {
+      current = join(current, segments[i]);
       try {
-        const stat = statSync(cand);
-        if (stat.isFile()) {
-          return { filePath: cand, size: stat.size };
+        const st = lstatSync(current);
+        if (st.isSymbolicLink()) {
+          valid = false;
+          break;
+        }
+        if (i === segments.length - 1) {
+          leafStat = st;
+        } else if (!st.isDirectory()) {
+          valid = false;
+          break;
         }
       } catch {
-        // ignore
+        valid = false;
+        break;
       }
     }
+
+    if (!valid || !leafStat || !leafStat.isFile()) {
+      continue;
+    }
+
+    let realTarget: string;
+    try {
+      realTarget = realpathSync(current);
+    } catch {
+      continue;
+    }
+
+    if (!realTarget.startsWith(realRoot + sep)) {
+      continue;
+    }
+
+    const ext = extname(realTarget).toLowerCase();
+    const contentType = MIME_TYPES[ext];
+    if (!contentType) {
+      return null;
+    }
+
+    return {
+      filePath: realTarget,
+      size: leafStat.size,
+      ext,
+      contentType,
+    };
   }
 
   return null;
@@ -68,20 +129,24 @@ export async function GET(
       return new Response("File not found", { status: 404 });
     }
 
-    const ext = extname(resolved.filePath).toLowerCase();
-    const contentType = MIME_TYPES[ext] || "application/octet-stream";
-
     const nodeStream = createReadStream(resolved.filePath);
     const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
 
+    const headers: Record<string, string> = {
+      "Content-Type": resolved.contentType,
+      "Content-Length": String(resolved.size),
+      "Cache-Control": "public, max-age=86400, must-revalidate",
+      "X-Content-Type-Options": "nosniff",
+    };
+
+    if (resolved.ext === ".svg") {
+      headers["Content-Security-Policy"] = "sandbox";
+      headers["Content-Disposition"] = `attachment; filename="${encodeURIComponent(basename(resolved.filePath))}"`;
+    }
+
     return new Response(webStream, {
       status: 200,
-      headers: {
-        "Content-Type": contentType,
-        "Content-Length": String(resolved.size),
-        "Cache-Control": "public, max-age=31536000, immutable",
-        "X-Content-Type-Options": "nosniff",
-      },
+      headers,
     });
   } catch {
     return new Response(null, { status: 500 });

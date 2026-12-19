@@ -5,10 +5,12 @@ import { requirePermission } from "../../../../../modules/admin/domain/permissio
 export const runtime = "nodejs";
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
+    const actor = await adminActor(request);
+    requirePermission(actor, "content.write");
     const { id } = await params;
     const data = await getFanzinIssue(id);
     if (!data) {

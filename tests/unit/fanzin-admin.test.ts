@@ -79,4 +79,39 @@ describe("Fanzin Admin Service Unit Tests", () => {
     const parsed = fanzinIssueInputSchema.safeParse(draft);
     expect(parsed.success).toBe(true);
   });
+
+  it("tehlikeli URL şemalarını pdfUrl ve coverImageUrl alanlarında reddeder", () => {
+    const base = {
+      id: "fanzin-issue-03",
+      issueNumber: 3,
+      title: "Güvenlik Testi",
+      slug: "sayi-03",
+      season: "Kış",
+      year: 2026,
+      description: "Test",
+      pageCount: 1,
+      status: "draft" as const,
+    };
+
+    for (const bad of [
+      "javascript:alert(1)",
+      "vbscript:msgbox(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "//evil.example/file.pdf",
+      "ftp://example.com/file.pdf",
+    ]) {
+      expect(fanzinIssueInputSchema.safeParse({ ...base, pdfUrl: bad }).success).toBe(false);
+      expect(
+        fanzinIssueInputSchema.safeParse({ ...base, pdfUrl: "", coverImageUrl: bad }).success,
+      ).toBe(false);
+    }
+
+    expect(
+      fanzinIssueInputSchema.safeParse({
+        ...base,
+        pdfUrl: "https://example.com/sayi-03.pdf",
+        coverImageUrl: "/uploads/fanzin/cover-03.webp",
+      }).success,
+    ).toBe(true);
+  });
 });

@@ -165,13 +165,98 @@ it("fanzin kapsamı altında PDF dosyaları (magic bytes ve uzantı ile) 100MB s
       assertSiteAsset(uploaded.path, "fanzin", "document", root),
     ).resolves.toBeUndefined();
 
-    // Magic bytes içeren ancak uzantısı olmayan veya octet-stream MIME tipi olan PDF de algılanır
+    // Magic bytes içeren ancak uzantısı veya MIME tipi eşleşmeyen PDF reddedilir
     const binaryPdfFile = new File([pdfContent], "adsiz-dosya", {
       type: "application/octet-stream",
     });
-    const uploadedBinary = await uploadSiteAsset("fanzin", binaryPdfFile, root);
-    expect(uploadedBinary.kind).toBe("document");
-    expect(uploadedBinary.path).toMatch(/\.pdf$/);
+    await expect(
+      uploadSiteAsset("fanzin", binaryPdfFile, root),
+    ).rejects.toThrow();
+
+    // Uzantısı .pdf olup magic bytes içermeyen dosya reddedilir
+    const fakePdf = new File([Buffer.from("not a pdf")], "sahte.pdf", {
+      type: "application/pdf",
+    });
+    await expect(uploadSiteAsset("fanzin", fakePdf, root)).rejects.toThrow();
+
+    // MIME tipi yanlış .pdf reddedilir
+    const wrongMimePdf = new File([pdfContent], "yanlis-mime.pdf", {
+      type: "text/plain",
+    });
+    await expect(uploadSiteAsset("fanzin", wrongMimePdf, root)).rejects.toThrow();
+
+    // SVG yüklemesi güvenlik nedeniyle reddedilir
+    const svgFile = new File(
+      ['<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'],
+      "evil.svg",
+      { type: "image/svg+xml" },
+    );
+    await expect(uploadSiteAsset("general", svgFile, root)).rejects.toThrow();
+
+    // Sahte video yüklemesi reddedilir, geçerli MP4 magic bytes sabit .mp4 uzantısı alır
+    const fakeVideo = new File([Buffer.from("<html></html>")], "evil.html", {
+      type: "video/mp4",
+    });
+    await expect(uploadSiteAsset("general", fakeVideo, root)).rejects.toThrow();
+
+    const validMp4Header = Buffer.from([
+      0x00, 0x00, 0x00, 0x18,
+      0x66, 0x74, 0x79, 0x70, // 'ftyp'
+      0x69, 0x73, 0x6f, 0x6d, // 'isom'
+      0x00, 0x00, 0x02, 0x00,
+    ]);
+    const spoofedExtMp4 = new File([validMp4Header], "clip.html", {
+      type: "video/mp4",
+    });
+    const uploadedVideo = await uploadSiteAsset("general", spoofedExtMp4, root);
+    expect(uploadedVideo.kind).toBe("video");
+    expect(uploadedVideo.path).toMatch(/\.mp4$/);
+
+    // assertSiteAsset data: ve // URL'lerini reddeder
+    await expect(
+      assertSiteAsset("data:image/png;base64,iVBORw0KGgo=", "general", "image", root),
+    ).rejects.toThrow();
+    await expect(
+      assertSiteAsset("//evil.example/x.png", "general", "image", root),
+    ).rejects.toThrow();
+
+    // deleteSiteAsset symlink ebeveyn dizinini takip etmez
+    const outsideDir = await mkdtemp(join(tmpdir(), "uludott-outside-"));
+    try {
+      const outsideFile = join(outsideDir, "victim.webp");
+      await writeFile(outsideFile, "do not delete");
+      const uploadsDir = join(root, "uploads");
+      await mkdir(uploadsDir, { recursive: true });
+      await symlink(outsideDir, join(uploadsDir, "linked-parent"));
+      await expect(
+        deleteSiteAsset("/uploads/linked-parent/victim.webp", root),
+      ).rejects.toThrow();
+    } finally {
+      await rm(outsideDir, { recursive: true, force: true });
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("geçerli AVIF görseli (heif/av1 metadata) uploadSiteAsset tarafından kabul edilir", async () => {
+  const root = await mkdtemp(join(tmpdir(), "uludott-avif-assets-"));
+  try {
+    const avifBuffer = await sharp({
+      create: {
+        width: 12,
+        height: 12,
+        channels: 4,
+        background: { r: 20, g: 120, b: 220, alpha: 1 },
+      },
+    })
+      .avif({ quality: 50 })
+      .toBuffer();
+
+    const file = new File([avifBuffer], "test.avif", { type: "image/avif" });
+    const uploaded = await uploadSiteAsset("general", file, root);
+    expect(uploaded.kind).toBe("image");
+    expect(uploaded.path).toMatch(/\.webp$/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

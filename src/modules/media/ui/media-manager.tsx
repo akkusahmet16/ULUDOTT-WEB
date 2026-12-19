@@ -137,9 +137,16 @@ export function MediaManager() {
   }
 
   function copyToClipboard(path: string) {
-    void navigator.clipboard.writeText(path);
-    setCopiedPath(path);
-    setTimeout(() => setCopiedPath(""), 2500);
+    if (!navigator.clipboard?.writeText) return;
+    void navigator.clipboard
+      .writeText(path)
+      .then(() => {
+        setCopiedPath(path);
+        setTimeout(() => setCopiedPath(""), 2500);
+      })
+      .catch(() => {
+        setError("Dosya yolu kopyalanamadı");
+      });
   }
 
   function formatBytes(bytes?: number) {

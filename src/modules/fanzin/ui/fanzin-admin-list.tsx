@@ -51,7 +51,18 @@ export function FanzinAdminList() {
     setTogglingId(item.id);
     try {
       await formRequest("/api/admin/fanzin", {
-        ...item,
+        id: item.id,
+        issueNumber: item.issueNumber,
+        title: item.title,
+        slug: item.slug,
+        subtitle: item.subtitle ?? "",
+        season: item.season,
+        year: item.year,
+        description: item.description,
+        pageCount: item.pageCount,
+        pdfUrl: item.pdfUrl,
+        pdfFileSize: item.pdfFileSize ?? "",
+        coverImageUrl: item.coverImageUrl ?? "",
         status: targetStatus,
       });
       setIssues((prev) =>

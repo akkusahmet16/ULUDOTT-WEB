@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import Link from "next/link";
@@ -35,8 +35,19 @@ export function FanzinAdminEditor({ issueId }: { issueId?: string }) {
 
   const [activeTab, setActiveTab] = useState<"basic" | "pdf">("basic");
   const [loading, setLoading] = useState(!isNew);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current);
+        redirectTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (isNew) {
@@ -59,9 +70,11 @@ export function FanzinAdminEditor({ issueId }: { issueId?: string }) {
       }
       fetchNextNumber();
     } else if (issueId) {
+      let active = true;
       async function load() {
         try {
           const res = await fetch(`/api/admin/fanzin/${issueId}`);
+          if (!active) return;
           if (res.ok) {
             const json = await res.json();
             if (json.issue) {
@@ -80,15 +93,31 @@ export function FanzinAdminEditor({ issueId }: { issueId?: string }) {
                 coverImageUrl: json.issue.coverImageUrl ?? "",
                 status: json.issue.status,
               });
+              setLoadFailed(false);
+            } else {
+              setLoadFailed(true);
+              setMessage("Hata: Fanzin sayısı bulunamadı.");
             }
+          } else {
+            setLoadFailed(true);
+            setMessage("Hata: Fanzin sayısı yüklenemedi.");
           }
         } catch (err) {
           console.error("Failed to load issue:", err);
+          if (active) {
+            setLoadFailed(true);
+            setMessage("Hata: Fanzin sayısı yüklenemedi.");
+          }
         } finally {
-          setLoading(false);
+          if (active) {
+            setLoading(false);
+          }
         }
       }
       load();
+      return () => {
+        active = false;
+      };
     }
   }, [isNew, issueId]);
 
@@ -134,7 +163,12 @@ export function FanzinAdminEditor({ issueId }: { issueId?: string }) {
             : "Fanzin taslağı başarıyla kaydedildi. Sitede gizli kalacaktır.",
       );
       if (isNew) {
-        setTimeout(() => router.push("/admin/fanzin"), 1200);
+        if (redirectTimerRef.current) {
+          clearTimeout(redirectTimerRef.current);
+        }
+        redirectTimerRef.current = setTimeout(() => {
+          router.push("/admin/fanzin");
+        }, 1200);
       }
     } catch (err: unknown) {
       setMessage("Hata: " + ((err instanceof Error ? err.message : "Hata") || "Kaydedilemedi."));
@@ -152,6 +186,26 @@ export function FanzinAdminEditor({ issueId }: { issueId?: string }) {
   }
 
   if (loading) return <div className={styles.loading}>Sayı yükleniyor...</div>;
+
+  if (loadFailed) {
+    return (
+      <div className={styles.container}>
+        <header className={styles.header}>
+          <div>
+            <span className={styles.eyebrow}>
+              <Link href="/admin/fanzin" style={{ color: "inherit", textDecoration: "none" }}>
+                ← FANZİN LİSTESİNE DÖN
+              </Link>
+            </span>
+            <h1 className={styles.title}>FANZİN SAYISI YÜKLENEMEDİ</h1>
+          </div>
+        </header>
+        <div className={editorStyles.alertError}>
+          {message || "Hata: Fanzin sayısı yüklenemedi."}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={styles.container}>

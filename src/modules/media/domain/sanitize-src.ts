@@ -1,7 +1,7 @@
 /**
  * Sanitizes image and media src paths to prevent Next.js Image crashes
- * (specifically protocol-relative URLs starting with //, unrooted paths, or
- * references to raw design input folders).
+ * (specifically protocol-relative URLs starting with //, unrooted paths,
+ * dangerous schemes, or references to raw design input folders).
  */
 export function sanitizeMediaSrc(
   src: string | null | undefined,
@@ -11,26 +11,36 @@ export function sanitizeMediaSrc(
   let s = src.trim();
   if (!s) return fallback;
 
-  // Replace double or multiple leading slashes (e.g. "//tasarim-girdileri/..." -> "/tasarim-girdileri/...")
-  // Next.js Image strictly rejects protocol-relative URLs starting with "//"
-  s = s.replace(/^\/{2,}/, "/");
+  const lower = s.toLowerCase();
+  if (
+    lower.startsWith("javascript:") ||
+    lower.startsWith("vbscript:") ||
+    lower.startsWith("data:")
+  ) {
+    return fallback;
+  }
+
+  // Handle protocol-relative URLs explicitly (e.g. //tasarim-girdileri/... or //img.itch.zone/...)
+  if (s.startsWith("//")) {
+    s = s.replace(/^\/{2,}/, "/");
+  }
 
   // Map local design folder / raw intake paths to public web paths
   if (
-    s.includes("tasarim-girdileri/06-oyunlar/ulujam26-1-oyun") ||
-    s.includes("lostpieces")
+    s.startsWith("tasarim-girdileri/06-oyunlar/ulujam26-1-oyun") ||
+    s.startsWith("/tasarim-girdileri/06-oyunlar/ulujam26-1-oyun")
   ) {
     return "/community/06-oyunlar/derece/ulujam26-1-oyun-lostpieces.webp";
   }
   if (
-    s.includes("tasarim-girdileri/06-oyunlar/ulujam26-2-oyun") ||
-    s.includes("lostchildsoul")
+    s.startsWith("tasarim-girdileri/06-oyunlar/ulujam26-2-oyun") ||
+    s.startsWith("/tasarim-girdileri/06-oyunlar/ulujam26-2-oyun")
   ) {
     return "/community/06-oyunlar/derece/ulujam26-2-oyun-lostchildsoul.webp";
   }
   if (
-    s.includes("tasarim-girdileri/06-oyunlar/ulujam26-3-oyun") ||
-    s.includes("projectsw")
+    s.startsWith("tasarim-girdileri/06-oyunlar/ulujam26-3-oyun") ||
+    s.startsWith("/tasarim-girdileri/06-oyunlar/ulujam26-3-oyun")
   ) {
     return "/community/06-oyunlar/derece/ulujam26-3-oyun-projectsw.webp";
   }
@@ -42,17 +52,8 @@ export function sanitizeMediaSrc(
   }
 
   // Handle absolute web URLs
-  if (
-    s.startsWith("http://") ||
-    s.startsWith("https://") ||
-    s.startsWith("data:")
-  ) {
+  if (lower.startsWith("http://") || lower.startsWith("https://")) {
     return s;
-  }
-
-  // If someone entered a domain starting with "//" (e.g. //img.itch.zone/...)
-  if (s.startsWith("//")) {
-    return "https:" + s;
   }
 
   // Ensure root slash for relative path

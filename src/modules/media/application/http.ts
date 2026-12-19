@@ -28,7 +28,11 @@ async function boundedBody(request: Request, limit: number) {
   if (!r) throw new Error("Geçersiz istek");
   const chunks: Uint8Array[] = [];
   let bytes = 0;
-  const timer = setTimeout(() => void r.cancel(), 10_000);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    void r.cancel();
+  }, 10_000);
   try {
     for (;;) {
       const { done, value } = await r.read();
@@ -39,6 +43,9 @@ async function boundedBody(request: Request, limit: number) {
         throw new Error("Dosya boyutu sınırı");
       }
       chunks.push(value);
+    }
+    if (timedOut) {
+      throw new Error("İstek zaman aşımı");
     }
     return Uint8Array.from(Buffer.concat(chunks)).buffer;
   } finally {
@@ -124,6 +131,7 @@ export async function handleMediaRequest(request: Request) {
     if (m === "Medya işleme meşgul") return json({ error: m }, 429);
     if (m === "Bağlı medya silinemez") return json({ error: m }, 409);
     if (m === "Dosya boyutu sınırı") return json({ error: m }, 413);
+    if (m === "İstek zaman aşımı") return json({ error: m }, 408);
     if (
       m === "Etkinlik afişi tam 1080×1350 piksel olmalı" ||
       m === "Etkinlik afişi PNG, JPEG veya WebP olmalı" ||
@@ -159,7 +167,6 @@ export async function handleMediaRequest(request: Request) {
     return json(
       {
         error:
-          m ||
           "Medya işlemi tamamlanamadı. Dosyayı, alt metni ve yayın durumunu kontrol edin.",
       },
       400,

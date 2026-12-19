@@ -9,6 +9,20 @@ import { withTransaction } from "../../../lib/database/transaction.ts";
 import { appendAudit, type Actor } from "../../../lib/logging/audit.ts";
 import type { FanzinIssue, FanzinPageContent } from "../domain/fanzin-types.ts";
 
+function isSafeFanzinUrl(value: string): boolean {
+  if (!value) return true;
+  if (/[\u0000-\u001f\u007f\\]/u.test(value)) return false;
+  if (value.startsWith("/")) {
+    return !value.startsWith("//");
+  }
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 export const fanzinIssueInputSchema = z
   .strictObject({
     id: z.string().min(1).max(64),
@@ -20,9 +34,20 @@ export const fanzinIssueInputSchema = z
     year: z.number().int().min(2020).max(2100).default(2026),
     description: z.string().trim().max(3000).default(""),
     pageCount: z.number().int().min(0).max(500).default(0),
-    pdfUrl: z.string().trim().default(""),
+    pdfUrl: z
+      .string()
+      .trim()
+      .max(500)
+      .refine(isSafeFanzinUrl, "Geçersiz PDF bağlantısı")
+      .default(""),
     pdfFileSize: z.string().trim().max(32).optional().nullable(),
-    coverImageUrl: z.string().trim().max(500).optional().nullable(),
+    coverImageUrl: z
+      .string()
+      .trim()
+      .max(500)
+      .refine(isSafeFanzinUrl, "Geçersiz kapak görseli bağlantısı")
+      .optional()
+      .nullable(),
     status: z.enum(["draft", "published", "upcoming", "archived"]).default("draft"),
   });
 
@@ -135,7 +160,7 @@ function toAuditUuid(rawId: string): string {
 export async function upsertFanzinIssue(actor: Actor, input: unknown) {
   const data = fanzinIssueInputSchema.parse(input);
 
-  return withTransaction(async (tx) => {
+  const saved = await withTransaction(async (tx) => {
     const [existing] = await tx
       .select()
       .from(fanzinIssues)
@@ -177,15 +202,24 @@ export async function upsertFanzinIssue(actor: Actor, input: unknown) {
       },
     );
 
-    revalidateTag("public:fanzin", { expire: 0 });
-    revalidatePath("/fanzin");
     return data;
   });
+
+  revalidateTag("public:fanzin", { expire: 0 });
+  revalidatePath("/fanzin");
+  return saved;
 }
 
 export async function deleteFanzinIssue(actor: Actor, issueId: string) {
-  return withTransaction(async (tx) => {
-    await tx.delete(fanzinIssues).where(eq(fanzinIssues.id, issueId));
+  await withTransaction(async (tx) => {
+    const deleted = await tx
+      .delete(fanzinIssues)
+      .where(eq(fanzinIssues.id, issueId))
+      .returning({ id: fanzinIssues.id });
+
+    if (deleted.length === 0) {
+      throw new Error("Sayı bulunamadı");
+    }
 
     await appendAudit(
       tx,
@@ -194,10 +228,10 @@ export async function deleteFanzinIssue(actor: Actor, issueId: string) {
       { type: "fanzin_issue", id: toAuditUuid(issueId) },
       {},
     );
-
-    revalidateTag("public:fanzin", { expire: 0 });
-    revalidatePath("/fanzin");
   });
+
+  revalidateTag("public:fanzin", { expire: 0 });
+  revalidatePath("/fanzin");
 }
 
 export async function incrementFanzinDownloadCount(issueId: string) {
