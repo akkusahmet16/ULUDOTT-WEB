@@ -1,15 +1,19 @@
-import { getDatabase } from "../src/lib/database/client.ts";
+import { closeDatabase, getDatabase } from "../src/lib/database/client.ts";
 import { sitePageViews, siteAnalyticsEvents } from "../src/db/schema/analytics.ts";
 import { count } from "drizzle-orm";
 import { createHash } from "node:crypto";
 
 async function main() {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("[analytics seed] Üretim ortamında (NODE_ENV=production) örnek veri seed'i çalıştırılamaz.");
+  }
+
   const db = getDatabase();
   const [existing] = await db.select({ total: count() }).from(sitePageViews);
 
   if (existing && existing.total > 0) {
     console.log(`[analytics seed] Tabloda zaten ${existing.total} kayıt var, seed atlandı.`);
-    process.exit(0);
+    return;
   }
 
   console.log("[analytics seed] Örnek analitik verileri üretiliyor...");
@@ -52,8 +56,8 @@ async function main() {
   }
 
   const now = Date.now();
-  const pageViewRows = [];
-  const eventRows = [];
+  const pageViewRows: Array<typeof sitePageViews.$inferInsert> = [];
+  const eventRows: Array<typeof siteAnalyticsEvents.$inferInsert> = [];
 
   // 30 güne dağıtılmış 160 ziyaret
   for (let i = 0; i < 160; i++) {
@@ -126,17 +130,22 @@ async function main() {
     });
   }
 
-  // Batch insert
-  await db.insert(sitePageViews).values(pageViewRows);
-  if (eventRows.length > 0) {
-    await db.insert(siteAnalyticsEvents).values(eventRows);
-  }
+  // Batch insert in transaction
+  await db.transaction(async (tx) => {
+    await tx.insert(sitePageViews).values(pageViewRows);
+    if (eventRows.length > 0) {
+      await tx.insert(siteAnalyticsEvents).values(eventRows);
+    }
+  });
 
   console.log(`[analytics seed] Başarıyla ${pageViewRows.length} sayfa ziyareti ve ${eventRows.length} olay kaydedildi!`);
-  process.exit(0);
 }
 
-main().catch((err) => {
-  console.error("Seed error:", err);
-  process.exit(1);
-});
+main()
+  .catch((err) => {
+    console.error("Seed error:", err instanceof Error ? err.message : "unknown error");
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    await closeDatabase();
+  });

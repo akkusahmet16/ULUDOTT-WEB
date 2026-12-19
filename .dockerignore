@@ -7,8 +7,10 @@
 !next.config.ts
 !src/
 !src/**
+src/db/seeds/sks-members-snapshot.json
 !public/
 !public/**
+public/uploads/**
 
 !scripts/
 !scripts/migrate.ts

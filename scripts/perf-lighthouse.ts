@@ -225,6 +225,11 @@ async function main() {
     );
   }
 
+  if (!homeWithinBudget) {
+    console.warn("Ana sayfa JS bütçesi aşıldığı için çıkış kodu 1 olarak sonlandırılıyor.\n");
+    process.exit(1);
+  }
+
   if (!hasLighthouse) {
     console.warn("\nBİLGİ / KURAL GEREĞİ NONZERO ÇIKIŞ:");
     console.warn(
@@ -237,13 +242,9 @@ async function main() {
       console.warn("Eksik/doğrulanmamış ölçüm nedeniyle çıkış kodu 1 olarak sonlandırılıyor.\n");
       process.exit(1);
     } else {
-      console.warn("--allow-unverified bayrağı nedeniyle 0 çıkışı veriliyor.\n");
+      console.warn("--allow-unverified bayrağı nedeniyle 0 çıkışı veriliyor (yalnızca eksik Lighthouse için).\n");
       process.exit(0);
     }
-  }
-
-  if (!homeWithinBudget) {
-    process.exit(1);
   }
 
   console.log("Tüm kalite eşikleri başarıyla doğrulandı.\n");

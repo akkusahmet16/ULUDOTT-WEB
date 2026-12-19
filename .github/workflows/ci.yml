@@ -2,7 +2,7 @@ name: Acceptance
 on:
   pull_request:
   push:
-    branches: [main, development/bootstrap, 'codex/**', 'feat/**']
+    branches: [main, uludott-web-final, development/bootstrap, 'codex/**', 'feat/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -37,6 +37,7 @@ jobs:
         with:
           name: lighthouse-reports
           path: .local/lighthouse/
+          retention-days: 14
           if-no-files-found: ignore
       - name: Upload Playwright traces and results on failure
         if: failure()
@@ -46,6 +47,7 @@ jobs:
           path: |
             test-results/
             playwright-report/
+          retention-days: 14
           if-no-files-found: ignore
       - name: Remove ephemeral services
         if: always()

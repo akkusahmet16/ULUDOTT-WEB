@@ -26,6 +26,12 @@ services:
       GARAGE_DEFAULT_BUCKET: ${OBJECT_STORAGE_BUCKET:?Yerel bucket adını ayarlayın}
     ports:
       - "127.0.0.1:9000:3900"
+    healthcheck:
+      test: ["CMD", "/garage", "-c", "/etc/garage.toml", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
     volumes:
       - ./infrastructure/garage.toml:/etc/garage.toml:ro
       - ./.local/garage-rpc.secret:/run/secrets/garage-rpc:ro

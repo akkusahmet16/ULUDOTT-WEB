@@ -6,9 +6,17 @@ const config: NextConfig = {
   output: "standalone",
   logging: {
     incomingRequests: {
-      ignore: [/^\/(kart|takim|yayin-onayi)\//, /^\/api\/wallet\/google\//],
+      ignore: [
+        /^\/(kart|takim|yayin-onayi)\//,
+        /^\/api\/wallet\/google\//,
+        /^\/api\/sozluk\//,
+        /^\/api\/community\//,
+      ],
     },
     serverFunctions: false,
+  },
+  images: {
+    dangerouslyAllowSVG: false,
   },
   outputFileTracingExcludes: {
     "/*": [
@@ -29,13 +37,19 @@ const config: NextConfig = {
       "./node_modules/.pnpm/@img+sharp*/node_modules/@img/sharp*/**/*.{js,json,node,dylib,so,wasm}",
       "./node_modules/.pnpm/@img+sharp*/node_modules/@img/sharp*/lib/*.so.*",
     ],
+    "/api/admin/site-assets": [
+      "./node_modules/sharp/**/*",
+      "./node_modules/libheif-js/**/*",
+      "./node_modules/.pnpm/@img+sharp*/node_modules/@img/sharp*/**/*.{js,json,node,dylib,so,wasm}",
+      "./node_modules/.pnpm/@img+sharp*/node_modules/@img/sharp*/lib/*.so.*",
+    ],
   },
   serverExternalPackages: ["sharp", "libheif-js"],
   poweredByHeader: false,
   productionBrowserSourceMaps: false,
   experimental: {
     serverActions: {
-      bodySizeLimit: "100mb",
+      bodySizeLimit: "2mb",
     },
     proxyClientMaxBodySize: "100mb",
   },
