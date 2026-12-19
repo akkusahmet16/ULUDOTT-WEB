@@ -1,12 +1,37 @@
 import { z } from "zod";
 import { degreeGames } from "../../games/domain/degree-games.ts";
 import { historical2026 } from "../../games/domain/historical-result.ts";
+import {
+  isSafeMediaUrl,
+  normalizeOptionalHttpsUrl,
+} from "./url-validation.ts";
 export const archiveGameSchema = z.strictObject({
   rank: z.int().min(1).max(3),
   title: z.string().trim().max(200).default(""),
   team: z.string().trim().max(300).default(""),
-  image: z.string().max(500).default(""),
-  itchUrl: z.string().max(500).default(""),
+  image: z
+    .string()
+    .max(500)
+    .default("")
+    .refine(
+      (v) => v.trim() === "" || isSafeMediaUrl(v.trim()),
+      "Geçersiz görsel bağlantısı",
+    ),
+  itchUrl: z
+    .string()
+    .max(500)
+    .default("")
+    .transform((v, ctx) => {
+      const normalized = normalizeOptionalHttpsUrl(v);
+      if (normalized === null) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Geçerli bir HTTPS web veya itch.io adresi giriniz",
+        });
+        return z.NEVER;
+      }
+      return normalized;
+    }),
   description: z.string().trim().max(2000).default(""),
 });
 export const archiveSchema = z
@@ -18,7 +43,14 @@ export const archiveSchema = z
     gallery: z
       .array(
         z.strictObject({
-          src: z.string().max(500).default(""),
+          src: z
+            .string()
+            .max(500)
+            .default("")
+            .refine(
+              (v) => v.trim() === "" || isSafeMediaUrl(v.trim()),
+              "Geçersiz görsel bağlantısı",
+            ),
           alt: z.string().trim().max(250).default(""),
         }),
       )
@@ -51,50 +83,6 @@ export const archiveSchema = z
             message: `${g.rank}. derece oyunu için kapak görseli zorunludur`,
             path: ["games", i, "image"],
           });
-        }
-        if (g.itchUrl && g.itchUrl.trim() !== "") {
-          try {
-            let val = g.itchUrl.trim();
-            if (!/^https?:\/\//i.test(val)) val = `https://${val}`;
-            const u = new URL(val);
-            if (u.protocol !== "https:" && u.protocol !== "http:") {
-              ctx.addIssue({
-                code: z.ZodIssueCode.custom,
-                message: `${g.rank}. derece oyunu için geçerli bir web veya itch.io adresi giriniz`,
-                path: ["games", i, "itchUrl"],
-              });
-            }
-          } catch {
-            ctx.addIssue({
-              code: z.ZodIssueCode.custom,
-              message: `${g.rank}. derece oyunu için geçerli bir web veya itch.io adresi giriniz`,
-              path: ["games", i, "itchUrl"],
-            });
-          }
-        }
-      }
-    } else {
-      for (let i = 0; i < data.games.length; i++) {
-        const g = data.games[i];
-        if (g.itchUrl && g.itchUrl.trim() !== "") {
-          try {
-            let val = g.itchUrl.trim();
-            if (!/^https?:\/\//i.test(val)) val = `https://${val}`;
-            const u = new URL(val);
-            if (u.protocol !== "https:" && u.protocol !== "http:") {
-              ctx.addIssue({
-                code: z.ZodIssueCode.custom,
-                message: `${g.rank}. derece oyunu için geçerli bir web veya itch.io adresi giriniz`,
-                path: ["games", i, "itchUrl"],
-              });
-            }
-          } catch {
-            ctx.addIssue({
-              code: z.ZodIssueCode.custom,
-              message: `${g.rank}. derece oyunu için geçerli bir web veya itch.io adresi giriniz`,
-              path: ["games", i, "itchUrl"],
-            });
-          }
         }
       }
     }

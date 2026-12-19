@@ -1,6 +1,7 @@
 import "server-only";
 import type { Actor } from "../../../lib/logging/audit.ts";
 import { requirePermission } from "../../admin/domain/permissions.ts";
+import { assertSiteAsset } from "../../media/application/site-assets.ts";
 import {
   placesSettingsSchema,
   defaultPlacesSettings,
@@ -16,10 +17,11 @@ export async function savePlacesSettings(
   expectedRevision: number,
 ) {
   requirePermission(actor, "content.write");
-  return writeSetting(
-    actor,
-    "places",
-    placesSettingsSchema.parse(input),
-    expectedRevision,
-  );
+  const data = placesSettingsSchema.parse(input);
+  for (const scene of data.scenes) {
+    if (scene.image && scene.image.trim() !== "") {
+      await assertSiteAsset(scene.image, "all", "image");
+    }
+  }
+  return writeSetting(actor, "places", data, expectedRevision);
 }

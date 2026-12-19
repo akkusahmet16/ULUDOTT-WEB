@@ -1,6 +1,7 @@
 import "server-only";
 import type { Actor } from "../../../lib/logging/audit.ts";
 import { requirePermission } from "../../admin/domain/permissions.ts";
+import { assertSiteAsset } from "../../media/application/site-assets.ts";
 import {
   homepageSettingsSchema,
   defaultHomepageSettings,
@@ -16,10 +17,19 @@ export async function saveHomepageSettings(
   expectedRevision: number,
 ) {
   requirePermission(actor, "content.write");
-  return writeSetting(
-    actor,
-    "homepage",
-    homepageSettingsSchema.parse(input),
-    expectedRevision,
-  );
+  const data = homepageSettingsSchema.parse(input);
+  const imagePaths = [
+    data.storyPanels.leftImage,
+    data.storyPanels.rightImage,
+    data.storyPanels.ulujamVideoCover,
+    data.storyPanels.gamesDialogCover,
+    data.communityWorld.image,
+    ...data.storyPanels.customGames.map((g) => g.image),
+  ];
+  for (const imagePath of imagePaths) {
+    if (imagePath && imagePath.trim() !== "") {
+      await assertSiteAsset(imagePath, "all", "image");
+    }
+  }
+  return writeSetting(actor, "homepage", data, expectedRevision);
 }

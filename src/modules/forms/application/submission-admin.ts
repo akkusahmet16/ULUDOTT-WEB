@@ -36,7 +36,12 @@ import { validateSubmission } from "./form-validator.ts";
 import { settingsSchema } from "../domain/form-settings.ts";
 import { emailIdentity } from "../domain/email-identity.ts";
 import type { Answers } from "../domain/field-types.ts";
-import { removePrivate, readPrivate } from "../../media/infrastructure/object-store.ts";
+import {
+  enqueueSubmissionFileDelete,
+  enqueueWalletRevoke,
+} from "../../../worker/durable-jobs.ts";
+import { readPrivate } from "../../media/infrastructure/object-store.ts";
+import { SubmissionError } from "../domain/submission-error.ts";
 export const statusSchema = z.enum([
   "received",
   "pending",
@@ -270,15 +275,21 @@ export async function getSubmission(actor: Actor, id: string) {
   });
 }
 export async function getSubmissionFile(actor: Actor, submissionId: string, fileId: string) {
-  return withTransaction(async (tx) => {
+  const file = await withTransaction(async (tx) => {
     await locked(tx, actor, submissionId, "applications.read");
-    const [file] = await tx.select().from(submissionFiles).where(and(
+    const [row] = await tx.select().from(submissionFiles).where(and(
       eq(submissionFiles.id, z.uuid().parse(fileId)),
       eq(submissionFiles.submissionId, submissionId),
     ));
-    if (!file) throw Error("Dosya bulunamadı");
-    return { bytes: await readPrivate(file.objectKey), name: file.fileName, mime: file.mimeType };
+    if (!row) throw new SubmissionError(404, "Dosya bulunamadı");
+    return { objectKey: row.objectKey, name: row.fileName, mime: row.mimeType };
   });
+  // Read object storage outside the DB row lock.
+  try {
+    return { bytes: await readPrivate(file.objectKey), name: file.name, mime: file.mime };
+  } catch {
+    throw new SubmissionError(502, "Dosya depolama alanından okunamadı");
+  }
 }
 const transitions: Record<string, SubmissionStatus[]> = {
   received: ["pending", "approved", "rejected", "withdrawn"],
@@ -440,11 +451,32 @@ async function erase(tx: DbTx, id: string) {
     const cardIds = cardRows.map((c) => c.id);
     if (cardIds.length > 0) {
       const passRows = await tx
-        .select({ id: walletPasses.id })
+        .select({
+          id: walletPasses.id,
+          provider: walletPasses.provider,
+          objectId: walletPasses.objectId,
+          revision: walletPasses.revision,
+          providerState: walletPasses.providerState,
+        })
         .from(walletPasses)
         .where(inArray(walletPasses.cardId, cardIds));
       const passIds = passRows.map((p) => p.id);
       if (passIds.length > 0) {
+        for (const pass of passRows) {
+          if (
+            pass.provider === "google" &&
+            pass.providerState !== "revoked" &&
+            pass.objectId
+          ) {
+            await enqueueWalletRevoke(
+              tx,
+              pass.id,
+              pass.revision + 1,
+              pass.objectId,
+              true,
+            );
+          }
+        }
         await tx
           .delete(appleRegistrations)
           .where(inArray(appleRegistrations.passId, passIds));
@@ -486,8 +518,13 @@ async function erase(tx: DbTx, id: string) {
       }
     }
   }
-  const files = await tx.select({ objectKey: submissionFiles.objectKey }).from(submissionFiles)
+  const files = await tx
+    .select({ id: submissionFiles.id, objectKey: submissionFiles.objectKey })
+    .from(submissionFiles)
     .where(eq(submissionFiles.submissionId, id));
+  for (const file of files) {
+    await enqueueSubmissionFileDelete(tx, file.id, file.objectKey);
+  }
   await tx.delete(submissionFiles).where(eq(submissionFiles.submissionId, id));
   await tx
     .delete(idempotencyRecords)
@@ -507,9 +544,9 @@ export async function deleteSubmission(
   id: string,
   revision: number,
 ) {
-  const keys = await withTransaction(async (tx) => {
+  await withTransaction(async (tx) => {
     await locked(tx, actor, id, "applications.write", revision);
-    const removed = await erase(tx, id);
+    await erase(tx, id);
     await appendAudit(
       tx,
       actor,
@@ -517,9 +554,7 @@ export async function deleteSubmission(
       { type: "submission", id },
       { revision },
     );
-    return removed;
   });
-  await Promise.allSettled(keys.map(removePrivate));
   return { deleted: true };
 }
 export async function purgeExpiredSubmissions(actor: Actor, formId: string) {
@@ -537,11 +572,10 @@ export async function purgeExpiredSubmissions(actor: Actor, formId: string) {
       .orderBy(asc(submissions.expiresAt), asc(submissions.id))
       .limit(1000)
       .for("update");
-    const keys: string[] = [];
     let deleted = 0;
     const blocked = 0;
     for (const s of rows) {
-      keys.push(...await erase(tx, s.id));
+      await erase(tx, s.id);
       deleted++;
     }
     await appendAudit(
@@ -551,8 +585,7 @@ export async function purgeExpiredSubmissions(actor: Actor, formId: string) {
       { type: "form", id: formId },
       { recordCount: deleted },
     );
-    return { deleted, blocked, keys };
+    return { deleted, blocked };
   });
-  await Promise.allSettled(result.keys.map(removePrivate));
   return { deleted: result.deleted, blocked: result.blocked };
 }

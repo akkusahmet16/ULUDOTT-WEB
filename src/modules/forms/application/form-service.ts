@@ -11,8 +11,6 @@ import { requirePermission } from "../../admin/domain/permissions.ts";
 import {
   forms,
   formVersions,
-  formFields,
-  formRules,
   submissions,
   submissionAnswers,
   submissionFiles,
@@ -36,7 +34,10 @@ import {
 } from "../../../db/schema/wallet.ts";
 import { idempotencyRecords } from "../../../db/schema/operations.ts";
 import { siteSettings } from "../../../db/schema/site-settings.ts";
-import { removePrivate } from "../../media/infrastructure/object-store.ts";
+import {
+  enqueueSubmissionFileDelete,
+  enqueueWalletRevoke,
+} from "../../../worker/durable-jobs.ts";
 import {
   createDraftVersion,
   publishStoredVersion,
@@ -266,7 +267,7 @@ export async function deleteForm(
   id: string,
   revision?: number,
 ) {
-  const objectKeys = await withTransaction(async (tx) => {
+  await withTransaction(async (tx) => {
     const f = await locked(tx, actor, id, revision);
     await tx.update(events).set({ formId: null }).where(eq(events.formId, id));
     const [ulujamSetting] = await tx
@@ -310,13 +311,14 @@ export async function deleteForm(
       .where(eq(submissions.formId, id))
       .for("update");
     const subIds = subRows.map((r) => r.id);
-    const keys: string[] = [];
     if (subIds.length > 0) {
       const files = await tx
-        .select({ objectKey: submissionFiles.objectKey })
+        .select({ id: submissionFiles.id, objectKey: submissionFiles.objectKey })
         .from(submissionFiles)
         .where(inArray(submissionFiles.submissionId, subIds));
-      keys.push(...files.map((file) => file.objectKey));
+      for (const file of files) {
+        await enqueueSubmissionFileDelete(tx, file.id, file.objectKey);
+      }
       const appRows = await tx
         .select({ id: applications.id })
         .from(applications)
@@ -331,11 +333,32 @@ export async function deleteForm(
         const cardIds = cardRows.map((c) => c.id);
         if (cardIds.length > 0) {
           const passRows = await tx
-            .select({ id: walletPasses.id })
+            .select({
+              id: walletPasses.id,
+              provider: walletPasses.provider,
+              objectId: walletPasses.objectId,
+              revision: walletPasses.revision,
+              providerState: walletPasses.providerState,
+            })
             .from(walletPasses)
             .where(inArray(walletPasses.cardId, cardIds));
           const passIds = passRows.map((p) => p.id);
           if (passIds.length > 0) {
+            for (const pass of passRows) {
+              if (
+                pass.provider === "google" &&
+                pass.providerState !== "revoked" &&
+                pass.objectId
+              ) {
+                await enqueueWalletRevoke(
+                  tx,
+                  pass.id,
+                  pass.revision + 1,
+                  pass.objectId,
+                  true,
+                );
+              }
+            }
             await tx
               .delete(appleRegistrations)
               .where(inArray(appleRegistrations.passId, passIds));
@@ -403,37 +426,30 @@ export async function deleteForm(
     await tx
       .delete(idempotencyRecords)
       .where(inArray(idempotencyRecords.scope, [`form:${id}`, `ulujam:${id}`]));
-    await tx
-      .update(forms)
-      .set({ draftVersionId: null, currentVersionId: null })
-      .where(eq(forms.id, id));
     const verRows = await tx
       .select({ id: formVersions.id })
       .from(formVersions)
       .where(eq(formVersions.formId, id));
-    const verIds = verRows.map((v) => v.id);
-    if (verIds.length > 0) {
-      await tx.execute(
-        sql`alter table form_rules disable trigger form_rule_immutable`,
+    if (verRows.length > 0) {
+      // Preserve form-version immutability without runtime DDL (ALTER TABLE ... DISABLE TRIGGER).
+      // Archive the form instead so no privileged locks or trigger bypasses are needed.
+      await tx
+        .update(forms)
+        .set({
+          status: "archived",
+          draftVersionId: null,
+          currentVersionId: null,
+          revision: sql`${forms.revision}+1`,
+        })
+        .where(eq(forms.id, id));
+      await appendAudit(
+        tx,
+        actor,
+        "form.deleted",
+        { type: "form", id },
+        { revision: f.revision, status: "archived" },
       );
-      await tx.execute(
-        sql`alter table form_fields disable trigger form_field_immutable`,
-      );
-      await tx.execute(
-        sql`alter table form_versions disable trigger form_version_immutable`,
-      );
-      await tx.delete(formRules).where(inArray(formRules.versionId, verIds));
-      await tx.delete(formFields).where(inArray(formFields.versionId, verIds));
-      await tx.delete(formVersions).where(inArray(formVersions.id, verIds));
-      await tx.execute(
-        sql`alter table form_versions enable trigger form_version_immutable`,
-      );
-      await tx.execute(
-        sql`alter table form_fields enable trigger form_field_immutable`,
-      );
-      await tx.execute(
-        sql`alter table form_rules enable trigger form_rule_immutable`,
-      );
+      return;
     }
     await tx.delete(forms).where(eq(forms.id, id));
     await appendAudit(
@@ -443,9 +459,7 @@ export async function deleteForm(
       { type: "form", id },
       { revision: f.revision },
     );
-    return keys;
   });
-  await Promise.allSettled(objectKeys.map(removePrivate));
   return { deleted: true, id };
 }
 export async function getForm(actor: Actor, id: string) {

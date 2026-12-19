@@ -1,5 +1,9 @@
 import "server-only";
-import { syncGooglePass } from "./google-service.ts";
+import {
+  executeGooglePassSyncOutsideLock,
+  planGooglePassSync,
+  syncGooglePass,
+} from "./google-service.ts";
 import { sql } from "drizzle-orm";
 import { getDatabase } from "../../../lib/database/client.ts";
 import { z } from "zod";
@@ -112,13 +116,16 @@ export async function syncPassRevision(
 ) {
   z.uuid().parse(participantId);
   z.int().positive().parse(revision);
-  return withTransaction(async (tx) => {
+  const plan = await withTransaction(async (tx) => {
     const card = await lockWalletCard(
       tx,
       sql`c.application_id=${participantId}::uuid`,
     );
-    if (card) await syncCardPasses(tx, card); // Always uses newest projection, including replayed work.
+    if (!card) return null;
+    await syncCardPasses(tx, card, false); // Always uses newest projection, including replayed work.
+    return planGooglePassSync(tx, card);
   });
+  if (plan) await executeGooglePassSyncOutsideLock(plan);
 }
 
 export async function reconcileWalletBatch(cursor?: string) {

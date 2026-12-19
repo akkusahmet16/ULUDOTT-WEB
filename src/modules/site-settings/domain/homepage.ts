@@ -1,18 +1,46 @@
 import { z } from "zod";
+import {
+  isSafeExternalHttpsUrl,
+  isSafeLinkUrl,
+  isSafeMediaUrl,
+} from "./url-validation.ts";
+
+const safeImageUrl = z
+  .string()
+  .min(1)
+  .max(500)
+  .refine(isSafeMediaUrl, "Geçersiz görsel bağlantısı");
+
+const optionalSafeImageUrl = z
+  .string()
+  .max(500)
+  .refine((v) => v.trim() === "" || isSafeMediaUrl(v.trim()), "Geçersiz görsel bağlantısı");
+
+const optionalSafeHttpsUrl = z
+  .string()
+  .trim()
+  .max(1000)
+  .refine((v) => v === "" || isSafeExternalHttpsUrl(v), "Geçerli bir HTTPS bağlantısı girin");
+
+const safeLinkUrl = z
+  .string()
+  .trim()
+  .max(500)
+  .refine(isSafeLinkUrl, "Geçersiz bağlantı adresi");
 
 export const manualGameSchema = z.strictObject({
   id: z.string().min(1).max(64),
   title: z.string().trim().min(1).max(200),
   team: z.string().trim().max(300).default(""),
-  image: z.string().min(1).max(500),
+  image: safeImageUrl,
   description: z.string().trim().max(2000).default(""),
-  itchUrl: z.string().max(500).default(""),
+  itchUrl: optionalSafeHttpsUrl.pipe(z.string().max(500)).default(""),
 });
 
 export const homepageSettingsSchema = z.strictObject({
   // İkili Kolon (Story Panels)
   storyPanels: z.strictObject({
-    leftImage: z.string().min(1).max(500).default("/community/01-anasayfa/anasayfa-ulujam-panel.webp"),
+    leftImage: safeImageUrl.default("/community/01-anasayfa/anasayfa-ulujam-panel.webp"),
     leftEyebrow: z.string().trim().max(100).default("ULUJAM"),
     leftTitle: z.string().trim().max(160).default("Birlikte üretmek"),
     leftDescription: z.string().trim().max(300).default("Fikrini oyuna dönüştür."),
@@ -21,16 +49,16 @@ export const homepageSettingsSchema = z.strictObject({
     ulujamModalTitle: z.string().trim().max(160).default("UluJam"),
     ulujamModalEyebrow: z.string().trim().max(100).default("Birlikte üretmek"),
     ulujamModalDescription: z.string().trim().max(3000).default("UluJam maratonlarında fikirler takımlarla buluşur, 48 saatte çalışan prototiplere dönüşür."),
-    ulujamVideoUrl: z.string().trim().max(1000).default("https://youtu.be/_ECGC1V__xo"),
-    ulujamVideoCover: z.string().max(500).default("/community/02-ulujam/ulujam-vlog-kapak.webp"),
+    ulujamVideoUrl: optionalSafeHttpsUrl.default("https://youtu.be/_ECGC1V__xo"),
+    ulujamVideoCover: optionalSafeImageUrl.default("/community/02-ulujam/ulujam-vlog-kapak.webp"),
     ulujamVideoTitle: z.string().trim().max(160).default("UluJam vlog"),
 
-    rightImage: z.string().min(1).max(500).default("/community/01-anasayfa/anasayfa-derece-panel.webp"),
+    rightImage: safeImageUrl.default("/community/01-anasayfa/anasayfa-derece-panel.webp"),
     rightTitle: z.string().trim().max(160).default("Derece Oyunları"),
     rightDescription: z.string().trim().max(300).default("Öne çıkan topluluk yapımları."),
     
     // Sağ Kolon — Açılır Pencere (Modal) Detayları
-    gamesDialogCover: z.string().min(1).max(500).default("/community/06-oyunlar/derece-oyunlari-kapak.webp"),
+    gamesDialogCover: safeImageUrl.default("/community/06-oyunlar/derece-oyunlari-kapak.webp"),
     gamesDialogTitle: z.string().trim().max(160).default("Derece Oyunları"),
     gamesDialogToolbar: z.string().trim().max(100).default("UluJam"),
     gamesDialogDescription: z.string().trim().max(2000).default("UluJam maratonlarında dereceye giren ve topluluğun oylarıyla öne çıkan yapımlar."),
@@ -43,7 +71,7 @@ export const homepageSettingsSchema = z.strictObject({
 
   // People & Places — Topluluğun Dünyası
   communityWorld: z.strictObject({
-    image: z.string().min(1).max(500).default("/community/03-hakkimizda/places/places-kafeler.webp"),
+    image: safeImageUrl.default("/community/03-hakkimizda/places/places-kafeler.webp"),
     eyebrow: z.string().trim().max(100).default("People & Places"),
     headingHighlight: z.string().trim().max(160).default("Topluluğun"),
     headingLine1: z.string().trim().max(160).default("dünyası."),
@@ -51,9 +79,9 @@ export const homepageSettingsSchema = z.strictObject({
       "İnsanlar, buluşmalar ve birlikte üretime alan açan yerler.",
     ),
     boardButtonText: z.string().trim().max(80).default("Yönetim kurulunu keşfet"),
-    boardButtonUrl: z.string().trim().max(500).default("/hakkimizda#yonetim-kurulu"),
+    boardButtonUrl: safeLinkUrl.default("/hakkimizda#yonetim-kurulu"),
     placesButtonText: z.string().trim().max(80).default("Mekânları keşfet"),
-    placesButtonUrl: z.string().trim().max(500).default("/hakkimizda#mekanlar"),
+    placesButtonUrl: safeLinkUrl.default("/hakkimizda#mekanlar"),
   }),
 });
 

@@ -57,7 +57,7 @@ export class GoogleWalletAdapter {
       throw new GoogleWalletError("GOOGLE_PROTOCOL");
     return id;
   }
-  createSaveLink(card: GoogleCard, origin: string) {
+  private validateSaveOrigin(origin: string): URL {
     const url = new URL(origin);
     if (
       url.origin !== this.config.appOrigin ||
@@ -68,6 +68,10 @@ export class GoogleWalletAdapter {
       url.password
     )
       throw Error("SAVE_ORIGIN");
+    return url;
+  }
+  createSaveLink(card: GoogleCard, origin: string) {
+    const url = this.validateSaveOrigin(origin);
     if (card.status !== "active") throw Error("CARD_INACTIVE");
     // Reference an existing object only: old save links cannot restore historical ACTIVE data.
     const jwt = signJwt(
@@ -195,7 +199,7 @@ export class GoogleWalletAdapter {
   }
 
   createCommunitySaveLink(grantId?: string, origin = this.config.appOrigin): string {
-    const url = new URL(origin);
+    const url = this.validateSaveOrigin(origin);
     const objectId = googleCommunityObjectId(this.config.issuerId, grantId);
 
     const jwt = signJwt(
@@ -204,7 +208,7 @@ export class GoogleWalletAdapter {
         aud: "google",
         typ: "savetowallet",
         iat: Math.floor(Date.now() / 1000),
-        exp: Math.floor(Date.now() / 1000) + 3600,
+        exp: Math.floor(Date.now() / 1000) + 600,
         origins: [url.hostname],
         payload: {
           genericObjects: [{ id: objectId }],

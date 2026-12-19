@@ -10,8 +10,10 @@ export async function getPublicForm(slug: string) {
   if (!/^[a-z0-9-]{1,100}$/.test(slug)) return null;
   return withTransaction(async (tx) => {
     const [f] = await tx.select().from(forms).where(eq(forms.slug, slug));
-    const activeVersionId = f?.currentVersionId ?? f?.draftVersionId ?? null;
-    if (!f || !activeVersionId || f.status === "archived") return null;
+    const activeVersionId = f?.currentVersionId ?? null;
+    if (!f || !activeVersionId || f.status === "archived" || f.status === "draft") {
+      return null;
+    }
     const [event] = f.eventId
       ? await tx.select().from(events).where(eq(events.id, f.eventId))
       : [];
@@ -20,10 +22,10 @@ export async function getPublicForm(slug: string) {
     const parsedSettings = settingsSchema.safeParse(f.settings);
     const description = parsedSettings.success ? parsedSettings.data.description : "";
     if (
-      !["published", "draft"].includes(f.status) ||
+      f.status !== "published" ||
       !(await applicationEnabled(tx, f.id)) ||
       (event?.kind === "ulujam" &&
-        (!["published", "draft", "scheduled"].includes(event.status) ||
+        (!["published", "scheduled"].includes(event.status) ||
           (event.status === "published" && !event.startsAt) ||
           (!!event.endsAt && event.endsAt <= date))) ||
       (f.opensAt && f.opensAt > date) ||
@@ -42,6 +44,7 @@ export async function getPublicForm(slug: string) {
         version: null,
       };
     const v = await readFormVersion(tx, activeVersionId);
+    if (!v.publishedAt) return null;
     return {
       title: f.title,
       description,
@@ -49,10 +52,7 @@ export async function getPublicForm(slug: string) {
       eventId: f.eventId,
       eventKind: event?.kind ?? "general",
       state: "open",
-      version:
-        v.publishedAt || activeVersionId === f.draftVersionId
-          ? { id: v.id, definition: v.definition }
-          : null,
+      version: { id: v.id, definition: v.definition },
     };
   });
 }

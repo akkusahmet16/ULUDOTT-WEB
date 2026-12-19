@@ -1,9 +1,11 @@
 import "server-only";
-import { createHash } from "node:crypto";
-import { sql, gte, desc, count, countDistinct, eq } from "drizzle-orm";
+import { createHmac, randomBytes } from "node:crypto";
+import { sql, gte, desc, count, countDistinct, eq, and } from "drizzle-orm";
+import { z } from "zod";
 import { sitePageViews, siteAnalyticsEvents } from "../../../db/schema/analytics.ts";
 import { fanzinIssues } from "../../../db/schema/fanzin.ts";
 import { getDatabase } from "../../../lib/database/client.ts";
+import { authKey } from "../../../lib/config/auth.ts";
 
 export interface PageStat {
   path: string;
@@ -116,36 +118,142 @@ export function isBot(ua: string): boolean {
   );
 }
 
+const PRIVATE_PATH_PREFIXES = [
+  "/kart",
+  "/takim",
+  "/yayin-onayi",
+  "/admin",
+  "/api",
+] as const;
+
+const fallbackVisitorSecret = randomBytes(32);
+
+function analyticsVisitorKey(): Buffer {
+  const configured = process.env.ANALYTICS_HASH_SECRET?.trim();
+  if (configured && configured.length >= 16) {
+    return Buffer.from(configured, "utf8");
+  }
+  try {
+    return createHmac("sha256", authKey())
+      .update("analytics-visitor-v1")
+      .digest();
+  } catch {
+    return fallbackVisitorSecret;
+  }
+}
+
+export function hashAnalyticsVisitor(ip: string, userAgent: string, dateSalt?: string): string {
+  const salt = dateSalt ?? new Date().toISOString().slice(0, 10);
+  return createHmac("sha256", analyticsVisitorKey())
+    .update(`${ip}:${userAgent.slice(0, 100)}:${salt}`)
+    .digest("hex")
+    .slice(0, 32);
+}
+
+export function sanitizeAnalyticsPath(rawPath: string): string | null {
+  let pathOnly = rawPath.split(/[?#]/)[0].trim();
+  try {
+    pathOnly = decodeURIComponent(pathOnly);
+  } catch {
+    return null;
+  }
+  if (!pathOnly.startsWith("/")) pathOnly = `/${pathOnly}`;
+  const normalized = pathOnly.replace(/\/{2,}/g, "/").toLowerCase();
+  const strippedLocale = normalized.replace(/^\/(?:en|tr)(?=\/|$)/, "") || "/";
+  for (const prefix of PRIVATE_PATH_PREFIXES) {
+    if (
+      normalized === prefix ||
+      normalized.startsWith(`${prefix}/`) ||
+      strippedLocale === prefix ||
+      strippedLocale.startsWith(`${prefix}/`)
+    ) {
+      return null;
+    }
+  }
+  return pathOnly.replace(/\/{2,}/g, "/").slice(0, 255);
+}
+
+function redactPathForSummary(rawPath: string): string {
+  const safe = sanitizeAnalyticsPath(rawPath);
+  if (safe !== null) return safe;
+  const normalized = rawPath.split(/[?#]/)[0].trim().toLowerCase();
+  for (const prefix of PRIVATE_PATH_PREFIXES) {
+    if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
+      return `${prefix}/[redacted]`;
+    }
+  }
+  return "/[redacted]";
+}
+
+function matchesDomain(host: string, domain: string): boolean {
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
+const SEARCH_DOMAINS = [
+  "bing.com",
+  "duckduckgo.com",
+  "ecosia.org",
+  "ya.ru",
+] as const;
+
+const SOCIAL_DOMAINS = [
+  "instagram.com",
+  "twitter.com",
+  "t.co",
+  "x.com",
+  "facebook.com",
+  "linkedin.com",
+  "youtube.com",
+  "discord.com",
+  "reddit.com",
+  "tiktok.com",
+  "whatsapp.com",
+  "telegram.org",
+] as const;
+
+function isSearchHost(h: string): boolean {
+  if (SEARCH_DOMAINS.some((d) => matchesDomain(h, d))) return true;
+  if (/^(?:[^.]+\.)*google\.[a-z]{2,}(?:\.[a-z]{2})?$/.test(h)) return true;
+  if (/^(?:[^.]+\.)*yandex\.[a-z]{2,}(?:\.[a-z]{2})?$/.test(h)) return true;
+  return false;
+}
+
 export function categorizeReferrer(host: string | null): "Doğrudan" | "Arama" | "Sosyal" | "Web Sitesi" {
   if (!host) return "Doğrudan";
-  const h = host.toLowerCase();
-  if (
-    h.includes("google.") ||
-    h.includes("bing.com") ||
-    h.includes("yandex.") ||
-    h.includes("duckduckgo.com") ||
-    h.includes("ecosia.org") ||
-    h.includes("ya.ru")
-  ) {
+  const h = host.trim().toLowerCase().replace(/\.+$/, "");
+  if (!h) return "Doğrudan";
+  if (isSearchHost(h)) {
     return "Arama";
   }
-  if (
-    h.includes("instagram.com") ||
-    h.includes("twitter.com") ||
-    h.includes("t.co") ||
-    h.includes("x.com") ||
-    h.includes("facebook.com") ||
-    h.includes("linkedin.com") ||
-    h.includes("youtube.com") ||
-    h.includes("discord.com") ||
-    h.includes("reddit.com") ||
-    h.includes("tiktok.com") ||
-    h.includes("whatsapp.com") ||
-    h.includes("telegram.org")
-  ) {
+  if (SOCIAL_DOMAINS.some((d) => matchesDomain(h, d))) {
     return "Sosyal";
   }
   return "Web Sitesi";
+}
+
+function serializeBoundedMetadata(metadata: Record<string, unknown> | null | undefined): string | null {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+    return null;
+  }
+  const trimmed: Record<string, string | number | boolean | null> = {};
+  let approxLen = 2;
+  for (const [key, val] of Object.entries(metadata).slice(0, 20)) {
+    const safeKey = key.slice(0, 64);
+    if (
+      val === null ||
+      typeof val === "boolean" ||
+      (typeof val === "number" && Number.isFinite(val))
+    ) {
+      trimmed[safeKey] = val;
+      approxLen += safeKey.length + 12;
+    } else if (typeof val === "string") {
+      const s = val.slice(0, 256);
+      trimmed[safeKey] = s;
+      approxLen += safeKey.length + s.length + 6;
+    }
+    if (approxLen > 1800) break;
+  }
+  return Object.keys(trimmed).length > 0 ? JSON.stringify(trimmed).slice(0, 2000) : null;
 }
 
 export async function recordPageView(options: {
@@ -160,39 +268,51 @@ export async function recordPageView(options: {
     const rawUa = options.userAgent || "";
     if (isBot(rawUa)) return;
 
-    let cleanPath = options.path.split("?")[0].trim();
-    if (!cleanPath.startsWith("/")) cleanPath = `/${cleanPath}`;
-    if (cleanPath.startsWith("/admin") || cleanPath.startsWith("/api")) return;
+    const cleanPath = sanitizeAnalyticsPath(options.path);
+    if (!cleanPath) return;
 
-    const rawIp = options.ip || "127.0.0.1";
-    const dateSalt = new Date().toISOString().slice(0, 10);
-    // KVKK uyumlu günlük tuzlanmış hash (kişisel veri tutulmaz)
-    const visitorHash = createHash("sha256")
-      .update(`${rawIp}:${rawUa.slice(0, 100)}:${dateSalt}`)
-      .digest("hex")
-      .slice(0, 32);
+    const rawIp = options.ip || "unknown";
+    // KVKK uyumlu günlük sunucu gizli anahtarlı HMAC hash
+    const visitorHash = hashAnalyticsVisitor(rawIp, rawUa);
 
     let refererHost: string | null = null;
     if (options.referer) {
       try {
         const parsed = new URL(options.referer);
-        refererHost = parsed.hostname.toLowerCase();
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+          refererHost = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+        }
       } catch {
         // Geçersiz URL yoksayılır
       }
     }
 
-    const { deviceType, browser, os } = parseUserAgent(rawUa, options.screenWidth);
+    const safeScreenWidth =
+      typeof options.screenWidth === "number" &&
+      Number.isInteger(options.screenWidth) &&
+      options.screenWidth >= 100 &&
+      options.screenWidth <= 10000
+        ? options.screenWidth
+        : undefined;
+    const safeDuration =
+      typeof options.durationSeconds === "number" &&
+      Number.isInteger(options.durationSeconds) &&
+      options.durationSeconds >= 0 &&
+      options.durationSeconds <= 86400
+        ? options.durationSeconds
+        : null;
+
+    const { deviceType, browser, os } = parseUserAgent(rawUa, safeScreenWidth);
 
     await getDatabase().insert(sitePageViews).values({
-      path: cleanPath.slice(0, 255),
+      path: cleanPath,
       visitorHash,
       refererHost: refererHost ? refererHost.slice(0, 255) : null,
       userAgent: rawUa.slice(0, 255),
       deviceType,
       browser,
       os,
-      durationSeconds: options.durationSeconds ?? null,
+      durationSeconds: safeDuration,
     });
   } catch (error) {
     console.error("[analytics] failed to record view:", error);
@@ -211,79 +331,65 @@ export async function recordEvent(options: {
     const rawUa = options.userAgent || "";
     if (isBot(rawUa)) return;
 
-    const rawIp = options.ip || "127.0.0.1";
-    const dateSalt = new Date().toISOString().slice(0, 10);
-    const visitorHash = createHash("sha256")
-      .update(`${rawIp}:${rawUa.slice(0, 100)}:${dateSalt}`)
-      .digest("hex")
-      .slice(0, 32);
+    const cleanPath = sanitizeAnalyticsPath(options.path);
+    if (!cleanPath) return;
 
-    let cleanPath = options.path.split("?")[0].trim();
-    if (!cleanPath.startsWith("/")) cleanPath = `/${cleanPath}`;
+    const rawIp = options.ip || "unknown";
+    const visitorHash = hashAnalyticsVisitor(rawIp, rawUa);
 
     await getDatabase().insert(siteAnalyticsEvents).values({
       eventType: options.eventType.slice(0, 64),
       eventName: options.eventName.slice(0, 128),
-      path: cleanPath.slice(0, 255),
+      path: cleanPath,
       visitorHash,
-      metadata: options.metadata ? JSON.stringify(options.metadata).slice(0, 2000) : null,
+      metadata: serializeBoundedMetadata(options.metadata),
     });
 
-    // Fanzin indirme ve görüntüleme sayaçlarını güncelle
-    if (
-      options.eventType === "download" ||
-      options.eventType === "fanzin_download" ||
-      options.eventName.toLowerCase().includes("fanzin")
-    ) {
+    // Fanzin sayaçları yalnızca geçerli issueId veya issueNumber ile eşleşen tek yayınlanmış sayı için güncellenir
+    const isFanzinDownload = options.eventType === "fanzin_download";
+    const isFanzinView = options.eventType === "fanzin_view";
+    if (isFanzinDownload || isFanzinView) {
       const db = getDatabase();
-      const issueId = options.metadata?.issueId;
-      const issueNumber = options.metadata?.issueNumber;
+      const rawIssueId = options.metadata?.issueId;
+      const rawIssueNumber = options.metadata?.issueNumber;
+      const parsedIssueId = z.string().uuid().safeParse(rawIssueId);
+      const parsedIssueNumber = z
+        .number()
+        .int()
+        .min(1)
+        .max(10000)
+        .safeParse(
+          typeof rawIssueNumber === "string" && /^\d{1,5}$/.test(rawIssueNumber)
+            ? Number(rawIssueNumber)
+            : rawIssueNumber,
+        );
 
-      if (typeof issueId === "string" && issueId.length > 10) {
+      const columnUpdate = isFanzinDownload
+        ? { downloadCount: sql`${fanzinIssues.downloadCount} + 1` }
+        : { viewCount: sql`${fanzinIssues.viewCount} + 1` };
+
+      if (parsedIssueId.success) {
         await db
           .update(fanzinIssues)
-          .set({ downloadCount: sql`${fanzinIssues.downloadCount} + 1` })
-          .where(eq(fanzinIssues.id, issueId));
-      } else if (
-        typeof issueNumber === "number" ||
-        (typeof issueNumber === "string" && !isNaN(Number(issueNumber)))
-      ) {
+          .set(columnUpdate)
+          .where(
+            and(
+              eq(fanzinIssues.id, parsedIssueId.data),
+              eq(fanzinIssues.status, "published"),
+            ),
+          );
+      } else if (parsedIssueNumber.success) {
         await db
           .update(fanzinIssues)
-          .set({ downloadCount: sql`${fanzinIssues.downloadCount} + 1` })
-          .where(eq(fanzinIssues.issueNumber, Number(issueNumber)));
-      } else {
-        await db
-          .update(fanzinIssues)
-          .set({ downloadCount: sql`${fanzinIssues.downloadCount} + 1` })
-          .where(eq(fanzinIssues.status, "published"));
+          .set(columnUpdate)
+          .where(
+            and(
+              eq(fanzinIssues.issueNumber, parsedIssueNumber.data),
+              eq(fanzinIssues.status, "published"),
+            ),
+          );
       }
-    }
-
-    if (options.eventType === "fanzin_view") {
-      const db = getDatabase();
-      const issueId = options.metadata?.issueId;
-      const issueNumber = options.metadata?.issueNumber;
-
-      if (typeof issueId === "string" && issueId.length > 10) {
-        await db
-          .update(fanzinIssues)
-          .set({ viewCount: sql`${fanzinIssues.viewCount} + 1` })
-          .where(eq(fanzinIssues.id, issueId));
-      } else if (
-        typeof issueNumber === "number" ||
-        (typeof issueNumber === "string" && !isNaN(Number(issueNumber)))
-      ) {
-        await db
-          .update(fanzinIssues)
-          .set({ viewCount: sql`${fanzinIssues.viewCount} + 1` })
-          .where(eq(fanzinIssues.issueNumber, Number(issueNumber)));
-      } else {
-        await db
-          .update(fanzinIssues)
-          .set({ viewCount: sql`${fanzinIssues.viewCount} + 1` })
-          .where(eq(fanzinIssues.status, "published"));
-      }
+      // Never bulk-increment all published issues when issueId/issueNumber is missing.
     }
   } catch (error) {
     console.error("[analytics] failed to record event:", error);
@@ -292,7 +398,10 @@ export async function recordEvent(options: {
 
 export async function getAnalyticsSummary(days: number = 30): Promise<AnalyticsSummary> {
   const db = getDatabase();
-  const safeDays = Math.max(1, Math.min(365, days));
+  const safeDays =
+    Number.isFinite(days) && Number.isInteger(days)
+      ? Math.max(1, Math.min(365, days))
+      : 30;
   const startDate = new Date();
   if (safeDays === 1) {
     startDate.setHours(0, 0, 0, 0);
@@ -349,7 +458,7 @@ export async function getAnalyticsSummary(days: number = 30): Promise<AnalyticsS
       .limit(15);
 
     const topPages: PageStat[] = topPagesRaw.map((p) => ({
-      path: p.path,
+      path: redactPathForSummary(p.path),
       views: p.views,
       uniqueVisitors: p.uniqueVisitors,
       percentage: totalViewsCount > 0 ? Math.round((p.views / totalViewsCount) * 100) : 0,
@@ -472,7 +581,7 @@ export async function getAnalyticsSummary(days: number = 30): Promise<AnalyticsS
       id: e.id,
       eventType: e.eventType,
       eventName: e.eventName,
-      path: e.path,
+      path: redactPathForSummary(e.path),
       metadata: e.metadata,
       createdAt: e.createdAt.toISOString(),
     }));
@@ -489,16 +598,9 @@ export async function getAnalyticsSummary(days: number = 30): Promise<AnalyticsS
       .orderBy(desc(fanzinIssues.issueNumber))
       .limit(10);
 
-    const totalFanzinDownloadsFromIssues = fanzinData.reduce((acc, curr) => acc + (curr.downloads || 0), 0);
-
-    const [fanzinEventCount] = await db
-      .select({ count: count() })
-      .from(siteAnalyticsEvents)
-      .where(sql`${siteAnalyticsEvents.eventType} = 'download' OR ${siteAnalyticsEvents.eventName} ILIKE '%fanzin%'`);
-
-    const totalFanzinDownloads = Math.max(
-      totalFanzinDownloadsFromIssues,
-      Number(fanzinEventCount?.count || 0),
+    const totalFanzinDownloads = fanzinData.reduce(
+      (acc, curr) => acc + (curr.downloads || 0),
+      0,
     );
 
     const viewsPerVisitor = uniqueVisitorsCount > 0

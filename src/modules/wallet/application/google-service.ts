@@ -46,6 +46,129 @@ export async function googleCardProjection(
     finalist: result?.finalist === true,
   };
 }
+export type GooglePassSyncPlan =
+  | { kind: "skip" }
+  | { kind: "error"; passId: string; cardStatus: string; code: string }
+  | {
+      kind: "upsert";
+      passId: string;
+      objectId: string;
+      revision: number;
+      cardStatus: string;
+      projection: GoogleCard;
+    }
+  | {
+      kind: "deactivate";
+      passId: string;
+      objectId: string;
+      revision: number;
+      cardStatus: string;
+      erased: boolean;
+    };
+
+export async function planGooglePassSync(
+  tx: DbTx,
+  card: Card,
+): Promise<GooglePassSyncPlan> {
+  const pass = (await readPasses(card.id, tx)).find(
+    (p) => p.provider === "google",
+  );
+  if (!pass) return { kind: "skip" };
+  // Known applied revision/state avoids issuing a historical update on duplicate delivery.
+  if (
+    card.status === "active" &&
+    pass.status === "ready" &&
+    pass.providerState === "active" &&
+    pass.syncedRevision === card.revision
+  )
+    return { kind: "skip" };
+  if (
+    card.status !== "active" &&
+    pass.providerState === "revoked" &&
+    pass.syncedRevision === card.revision
+  )
+    return { kind: "skip" };
+  try {
+    const config = loadGoogleConfig(),
+      id = googleObjectId(config.issuerId, card.id);
+    if (pass.objectId !== id) {
+      if (pass.providerState !== "unknown" || pass.syncedRevision !== 0)
+        throw new GoogleWalletError("GOOGLE_IDENTITY_CHANGED");
+      await tx.execute(
+        sql`update wallet_passes set object_id=${id} where id=${pass.id}::uuid`,
+      );
+    }
+    if (card.status === "active") {
+      return {
+        kind: "upsert",
+        passId: pass.id,
+        objectId: id,
+        revision: card.revision,
+        cardStatus: card.status,
+        projection: await googleCardProjection(tx, card),
+      };
+    }
+    return {
+      kind: "deactivate",
+      passId: pass.id,
+      objectId: id,
+      revision: card.revision,
+      cardStatus: card.status,
+      erased: card.erased,
+    };
+  } catch (error) {
+    const code =
+      error instanceof GoogleWalletError
+        ? error.code
+        : error instanceof Error &&
+            error.message === "GOOGLE_CONFIG_UNAVAILABLE"
+          ? "GOOGLE_CONFIG_UNAVAILABLE"
+          : "GOOGLE_UNAVAILABLE";
+    return { kind: "error", passId: pass.id, cardStatus: card.status, code };
+  }
+}
+
+async function applyGooglePassSyncPlan(plan: GooglePassSyncPlan): Promise<string | null> {
+  if (plan.kind === "skip") return null;
+  if (plan.kind === "error") {
+    await withTransaction(async (tx) => {
+      await tx.execute(
+        sql`update wallet_passes set status=${plan.cardStatus === "active" ? (plan.code === "GOOGLE_CONFIG_UNAVAILABLE" ? "pending" : "failed") : "revoked"},last_error_code=${plan.code},updated_at=clock_timestamp() where id=${plan.passId}::uuid`,
+      );
+    });
+    return plan.code;
+  }
+  try {
+    const config = loadGoogleConfig();
+    const adapter = new GoogleWalletAdapter(config);
+    if (plan.kind === "upsert") {
+      await adapter.upsertPass(plan.projection, plan.revision);
+    } else {
+      await adapter.deactivatePass(plan.objectId, plan.erased);
+    }
+    await withTransaction(async (tx) => {
+      await tx.execute(
+        sql`update wallet_passes set status=${plan.cardStatus === "active" ? "ready" : "revoked"},provider_state=${plan.cardStatus === "active" ? "active" : "revoked"},revision=${plan.revision},synced_revision=${plan.revision},last_error_code=null,updated_at=clock_timestamp() where id=${plan.passId}::uuid and revision<=${plan.revision}`,
+      );
+    });
+    return null;
+  } catch (error) {
+    const code =
+      error instanceof GoogleWalletError
+        ? error.code
+        : error instanceof Error &&
+            error.message === "GOOGLE_CONFIG_UNAVAILABLE"
+          ? "GOOGLE_CONFIG_UNAVAILABLE"
+          : "GOOGLE_UNAVAILABLE";
+    await withTransaction(async (tx) => {
+      await tx.execute(
+        sql`update wallet_passes set status=${plan.cardStatus === "active" ? (code === "GOOGLE_CONFIG_UNAVAILABLE" ? "pending" : "failed") : "revoked"},last_error_code=${code},updated_at=clock_timestamp() where id=${plan.passId}::uuid and revision<=${plan.revision}`,
+      );
+    });
+    return code;
+  }
+}
+
 export async function syncGooglePass(
   tx: DbTx,
   card: Card,
@@ -54,7 +177,6 @@ export async function syncGooglePass(
     (p) => p.provider === "google",
   );
   if (!pass) return null;
-  // Known applied revision/state avoids issuing a historical update on duplicate delivery.
   if (
     card.status === "active" &&
     pass.status === "ready" &&
@@ -103,9 +225,17 @@ export async function syncGooglePass(
     return code;
   }
 }
+
+export async function executeGooglePassSyncOutsideLock(
+  plan: GooglePassSyncPlan,
+): Promise<string | null> {
+  return applyGooglePassSyncPlan(plan);
+}
+
 export async function requestGooglePass(token: string) {
   await requestWalletPass(token, "google"); // Stores the approved request atomically; provider failure cannot erase it.
-  const result = await withTransaction(async (tx) => {
+  // Phase 1: hold row lock only while validating eligibility and snapshotting desired pass projection.
+  const prepared = await withTransaction(async (tx) => {
     const card = await lockWalletCard(
       tx,
       sql`c.token_hash=${tokenHash(token)}`,
@@ -116,25 +246,34 @@ export async function requestGooglePass(token: string) {
         403,
         "Wallet için onaylı aktif katılım gerekli",
       );
-    if (googleReadiness() === "unconfigured")
-      return { error: "GOOGLE_CONFIG_UNAVAILABLE" };
-    const error = await syncGooglePass(tx, card);
-    if (error) return { error };
-    const adapter = new GoogleWalletAdapter(loadGoogleConfig());
-    return {
-      url: adapter.createSaveLink(
-        await googleCardProjection(tx, card),
-        loadGoogleConfig().appOrigin,
-      ),
-      readiness: googleReadiness(),
-    };
+    const readiness = googleReadiness();
+    if (readiness === "unconfigured")
+      return { error: "GOOGLE_CONFIG_UNAVAILABLE" as const };
+    const plan = await planGooglePassSync(tx, card);
+    const projection =
+      plan.kind === "upsert"
+        ? plan.projection
+        : await googleCardProjection(tx, card);
+    return { plan, projection, readiness };
   });
-  if ("error" in result)
+  if ("error" in prepared)
     throw new SubmissionError(
       503,
       "Google Wallet şu anda hazır değil veya sağlayıcı isteği tamamlanamadı",
     );
-  return result;
+  // Phase 2 & 3: perform Google OAuth/Wallet HTTP calls outside any DB lock, then record result.
+  const error = await applyGooglePassSyncPlan(prepared.plan);
+  if (error)
+    throw new SubmissionError(
+      503,
+      "Google Wallet şu anda hazır değil veya sağlayıcı isteği tamamlanamadı",
+    );
+  const config = loadGoogleConfig();
+  const adapter = new GoogleWalletAdapter(config);
+  return {
+    url: adapter.createSaveLink(prepared.projection, config.appOrigin),
+    readiness: prepared.readiness,
+  };
 }
 
 export async function requestCommunityGooglePass(token: string) {

@@ -1,7 +1,10 @@
 import "server-only";
+import { and, eq, notInArray } from "drizzle-orm";
 import { withTransaction } from "../../../lib/database/transaction.ts";
-import { communityMembers } from "../../../db/schema/community.ts";
-import sksMembersSnapshot from "../../../db/seeds/sks-members-snapshot.json" with { type: "json" };
+import {
+  communityMembers,
+  memberCardGrants,
+} from "../../../db/schema/community.ts";
 
 export interface SksMemberRecord {
   fullName: string;
@@ -14,7 +17,8 @@ export interface SksMemberRecord {
 export interface SyncSksResult {
   totalParsed: number;
   insertedOrUpdated: number;
-  source: "live" | "snapshot";
+  deactivated: number;
+  source: "live";
 }
 
 function decodeEntities(str: string): string {
@@ -43,10 +47,15 @@ export function normalizeMemberName(name: string): string {
 }
 
 export async function fetchSksRoster(
-  username = process.env.BUU_SKS_USERNAME ?? "062590004",
-  password = process.env.BUU_SKS_PASSWORD ?? "062590004Aa!",
+  username = process.env.BUU_SKS_USERNAME,
+  password = process.env.BUU_SKS_PASSWORD,
   periodId = process.env.BUU_SKS_PERIOD_ID ?? "1245",
 ): Promise<SksMemberRecord[]> {
+  if (!username?.trim() || !password) {
+    throw new Error(
+      "SKS_CREDENTIALS_MISSING: BUU_SKS_USERNAME and BUU_SKS_PASSWORD must be configured",
+    );
+  }
   const cookieJar = new Map<string, string>();
 
   function updateCookies(res: Response) {
@@ -68,6 +77,7 @@ export async function fetchSksRoster(
 
   const initialRes = await fetch("https://topluluk-etkinlik.uludag.edu.tr/", {
     headers: { "User-Agent": userAgent },
+    signal: AbortSignal.timeout(12000),
   });
   updateCookies(initialRes);
   const initialHtml = await initialRes.text();
@@ -98,22 +108,25 @@ export async function fetchSksRoster(
       },
       body: loginBody.toString(),
       redirect: "manual",
+      signal: AbortSignal.timeout(12000),
     },
   );
   updateCookies(loginRes);
 
-  if (loginRes.status !== 302 && loginRes.status !== 200) {
+  const loginLocation = loginRes.headers.get("location") ?? "";
+  if (loginRes.status !== 302 || !loginLocation.includes("/Ogrenci")) {
     throw new Error("SKS_LOGIN_FAILED_HTTP_" + loginRes.status);
   }
 
   const uyelerRes = await fetch(
-    `https://topluluk-etkinlik.uludag.edu.tr/Ogrenci/Uyeler?toplulukDonemId=${periodId}`,
+    `https://topluluk-etkinlik.uludag.edu.tr/Ogrenci/Uyeler?toplulukDonemId=${encodeURIComponent(periodId)}`,
     {
       headers: {
         "User-Agent": userAgent,
         Cookie: getCookieHeader(),
         Referer: "https://topluluk-etkinlik.uludag.edu.tr/Ogrenci/Index",
       },
+      signal: AbortSignal.timeout(12000),
     },
   );
 
@@ -157,30 +170,22 @@ export async function syncSksMembers(
   password?: string,
   periodId?: string,
 ): Promise<SyncSksResult> {
-  let members: SksMemberRecord[] = [];
-  let source: "live" | "snapshot" = "live";
-
-  try {
-    members = await fetchSksRoster(username, password, periodId);
-  } catch (error) {
-    console.warn(
-      "Canlı SKS bağlantısı sağlanamadı (VDS ağ kısıtı / sunucu koruması), yerel onaylı üye verisi yedeği (snapshot) kullanılıyor:",
-      error instanceof Error ? error.message : error,
-    );
-    members = sksMembersSnapshot as SksMemberRecord[];
-    source = "snapshot";
-  }
+  const members = await fetchSksRoster(username, password, periodId);
 
   if (members.length === 0) {
-    members = sksMembersSnapshot as SksMemberRecord[];
-    source = "snapshot";
+    return {
+      totalParsed: 0,
+      insertedOrUpdated: 0,
+      deactivated: 0,
+      source: "live",
+    };
   }
 
-  if (members.length === 0) {
-    return { totalParsed: 0, insertedOrUpdated: 0, source };
-  }
+  const syncPeriod = process.env.BUU_SKS_PERIOD_LABEL?.trim() || "2026 - 2027";
+  const activeEmails = [...new Set(members.map((m) => m.email.toLowerCase()))];
 
   let count = 0;
+  let deactivated = 0;
   await withTransaction(async (tx) => {
     for (const m of members) {
       await tx
@@ -188,10 +193,10 @@ export async function syncSksMembers(
         .values({
           fullName: m.fullName,
           normalizedName: m.normalizedName,
-          email: m.email,
+          email: m.email.toLowerCase(),
           facultyDepartment: m.facultyDepartment,
           registrationDate: m.registrationDate,
-          period: "2026 - 2027",
+          period: syncPeriod,
           role: "member",
           status: "active",
           lastSyncedAt: new Date(),
@@ -203,15 +208,46 @@ export async function syncSksMembers(
             normalizedName: m.normalizedName,
             facultyDepartment: m.facultyDepartment,
             registrationDate: m.registrationDate,
-            status: "active",
+            period: syncPeriod,
             lastSyncedAt: new Date(),
+            // Preserve local revocation status: never reset revoked members back to active automatically.
           },
         });
       count++;
     }
+
+    const revokedRows = await tx
+      .update(communityMembers)
+      .set({ status: "revoked", lastSyncedAt: new Date() })
+      .where(
+        and(
+          eq(communityMembers.period, syncPeriod),
+          eq(communityMembers.status, "active"),
+          notInArray(communityMembers.email, activeEmails),
+        ),
+      )
+      .returning({ id: communityMembers.id });
+
+    deactivated = revokedRows.length;
+    for (const row of revokedRows) {
+      await tx
+        .update(memberCardGrants)
+        .set({ status: "revoked" })
+        .where(
+          and(
+            eq(memberCardGrants.memberId, row.id),
+            eq(memberCardGrants.status, "active"),
+          ),
+        );
+    }
   });
 
-  return { totalParsed: members.length, insertedOrUpdated: count, source };
+  return {
+    totalParsed: members.length,
+    insertedOrUpdated: count,
+    deactivated,
+    source: "live",
+  };
 }
 
 export type StudentSksVerificationResult =
@@ -307,17 +343,31 @@ export async function verifyStudentViaSks(
     }
 
     const indexHtml = await indexRes.text();
+    const expectedPeriod = normalizeMemberName(
+      process.env.BUU_SKS_PERIOD_LABEL?.trim() || "",
+    ).replace(/ı/g, "i");
     const rows = [...indexHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)];
     const isApprovedMember = rows.some((row) => {
-      const normalizedRow = normalizeMemberName(
-        decodeEntities(row[1].replace(/<[^>]+>/g, " ")),
-      ).replace(/ı/g, "i");
-      return (
-        normalizedRow.includes("dijital oyun tasarim toplulugu") &&
-        !normalizedRow.includes("onay bekliyor") &&
-        !normalizedRow.includes("reddedildi") &&
-        !normalizedRow.includes("iptal")
+      const cells = [...row[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map(
+        (m) =>
+          normalizeMemberName(
+            decodeEntities(m[1].replace(/<[^>]+>/g, " ")),
+          ).replace(/ı/g, "i"),
       );
+      if (cells.length === 0) return false;
+      const normalizedRow = cells.join(" ");
+      if (!normalizedRow.includes("dijital oyun tasarim toplulugu")) {
+        return false;
+      }
+      if (expectedPeriod && !normalizedRow.includes(expectedPeriod)) {
+        return false;
+      }
+      const hasNegativeStatus =
+        /\b(onay bekliyor|bekliyor|reddedildi|iptal|pasif|ayrildi|silindi|cikarildi|istifa)\b/.test(
+          normalizedRow,
+        );
+      if (hasNegativeStatus) return false;
+      return /\b(onaylandi|aktif|onayli)\b/.test(normalizedRow);
     });
 
     if (!isApprovedMember) {
@@ -336,9 +386,7 @@ export async function verifyStudentViaSks(
         ? extractedName
         : cleanStudentId;
 
-    let email = cleanStudentId.includes("@")
-      ? cleanStudentId.toLowerCase()
-      : `${cleanStudentId.toLowerCase()}@ogr.uludag.edu.tr`;
+    let email: string | null = null;
     try {
       const profileRes = await fetch(
         "https://topluluk-etkinlik.uludag.edu.tr/Ogrenci/BilgilerimiDuzenle",
@@ -356,12 +404,19 @@ export async function verifyStudentViaSks(
         const emailMatch = profileHtml.match(
           /name="Email"[^>]*value="([^"]+)"/i,
         );
-        if (emailMatch?.[1] && emailMatch[1].includes("@")) {
-          email = decodeEntities(emailMatch[1]).toLowerCase();
+        const parsedEmail = emailMatch?.[1]
+          ? decodeEntities(emailMatch[1]).trim().toLowerCase()
+          : "";
+        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(parsedEmail)) {
+          email = parsedEmail;
         }
       }
     } catch {
-      // Fallback to studentNumber@ogr.uludag.edu.tr if profile page fails
+      return { status: "SKS_UNAVAILABLE" };
+    }
+
+    if (!email) {
+      return { status: "SKS_UNAVAILABLE" };
     }
 
     return {

@@ -15,6 +15,7 @@ import {
 } from "./domain.ts";
 import { find, all, write, table, record } from "./repository.ts";
 import { refreshApplicationCards } from "../cards/application/card-revision.ts";
+import { enqueueWalletRevoke } from "../../worker/durable-jobs.ts";
 const checkRevision = (row: ContentRecord, revision: unknown) => {
   if (
     !z.int().positive().safeParse(revision).success ||
@@ -113,9 +114,13 @@ export async function save(
       );
     }
     if (type === "event" && "formId" in data && data.formId) {
-      const f = await tx.execute(
-        sql`select id from forms where id=${data.formId} and event_id=${id ?? null}`,
-      );
+      const f = id
+        ? await tx.execute(
+            sql`select id from forms where id=${data.formId} and event_id=${id}`,
+          )
+        : await tx.execute(
+            sql`select id from forms where id=${data.formId} and event_id is null`,
+          );
       if (!f.length) throw Error("Form aynı etkinliğe bağlı olmalı");
     }
     const year =
@@ -455,12 +460,20 @@ export async function listIndexablePublications(
   });
 }
 
-export async function remove(type: ContentType, id: string, actor: Actor) {
+export async function remove(
+  type: ContentType,
+  id: string,
+  actor: Actor,
+  expectedRevision?: number,
+) {
   return withTransaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${type}))`);
-    const current = await find(tx, type, id);
+    const current = await find(tx, type, id, true);
     if (!current) throw Error("İçerik bulunamadı");
     permission(actor, type, current);
+    if (expectedRevision !== undefined) {
+      checkRevision(current, expectedRevision);
+    }
 
     if (type === "event") {
       const subCount = await tx.execute(
@@ -470,18 +483,58 @@ export async function remove(type: ContentType, id: string, actor: Actor) {
       if (count > 0) {
         throw Error("Bu etkinliğe ait kullanıcı başvuruları olduğu için doğrudan silinemez. Durumunu 'Arşiv' yapabilirsiniz.");
       }
+      // Clean up child rows in strict FK-safe order (without touching immutable form_versions).
       await tx.execute(sql`delete from event_gallery where event_id=${id}`);
       await tx.execute(sql`delete from admin_event_scopes where event_id=${id}`);
       await tx.execute(sql`delete from featured_slots where event_id=${id}`);
       await tx.execute(sql`delete from event_years where event_id=${id}`);
       await tx.execute(sql`delete from awards where event_id=${id}`);
       await tx.execute(sql`delete from finalists where event_id=${id}`);
-      await tx.execute(sql`delete from applications where event_id=${id}`);
+      const activePasses = await tx.execute(
+        sql`select wp.id, wp.provider, wp.object_id, wp.revision, wp.provider_state from wallet_passes wp join cards c on c.id=wp.card_id join applications a on a.id=c.application_id where a.event_id=${id} and wp.provider='google' and wp.provider_state!='revoked'`,
+      );
+      for (const pass of activePasses) {
+        if (pass.object_id) {
+          await enqueueWalletRevoke(
+            tx,
+            String(pass.id),
+            Number(pass.revision) + 1,
+            String(pass.object_id),
+            true,
+          );
+        }
+      }
+      await tx.execute(
+        sql`delete from apple_registrations where pass_id in (select wp.id from wallet_passes wp join cards c on c.id=wp.card_id join applications a on a.id=c.application_id where a.event_id=${id})`,
+      );
+      await tx.execute(
+        sql`delete from wallet_passes where card_id in (select c.id from cards c join applications a on a.id=c.application_id where a.event_id=${id})`,
+      );
+      await tx.execute(
+        sql`delete from cards where application_id in (select id from applications where event_id=${id})`,
+      );
+      await tx.execute(
+        sql`delete from game_credits where game_id in (select id from games where event_id=${id}) or application_id in (select id from applications where event_id=${id})`,
+      );
+      await tx.execute(
+        sql`delete from application_skills where application_id in (select id from applications where event_id=${id})`,
+      );
       await tx.execute(sql`delete from memberships where event_id=${id}`);
-      await tx.execute(sql`delete from teams where event_id=${id}`);
+      await tx.execute(
+        sql`delete from team_sessions where team_id in (select id from teams where event_id=${id})`,
+      );
+      await tx.execute(
+        sql`delete from team_access where team_id in (select id from teams where event_id=${id})`,
+      );
+      await tx.execute(
+        sql`delete from team_approvals where team_id in (select id from teams where event_id=${id})`,
+      );
       await tx.execute(sql`delete from games where event_id=${id}`);
-      await tx.execute(sql`delete from forms where event_id=${id}`);
-      await tx.execute(sql`delete from announcements where event_id=${id}`);
+      await tx.execute(sql`delete from teams where event_id=${id}`);
+      await tx.execute(sql`delete from applications where event_id=${id}`);
+      await tx.execute(sql`update events set form_id=null where id=${id}`);
+      await tx.execute(sql`update forms set event_id=null where event_id=${id}`);
+      await tx.execute(sql`update announcements set event_id=null where event_id=${id}`);
     }
 
     await tx.execute(
@@ -494,7 +547,7 @@ export async function remove(type: ContentType, id: string, actor: Actor) {
       actor,
       `${type}.deleted`,
       { type, id },
-      { title: current.title, slug: current.slug },
+      { revision: current.revision, changedFields: ["status"] },
     );
     return { success: true, id };
   });

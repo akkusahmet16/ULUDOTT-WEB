@@ -17,11 +17,33 @@ process.on("SIGINT", () => {
 try {
   do {
     if (Date.now() >= nextRetention) {
-      const result = await deleteOrAnonymizeExpired(new Date());
-      nextRetention = Date.now() + (result.deleted === 25 ? 60000 : 900000);
+      try {
+        const result = await deleteOrAnonymizeExpired(new Date());
+        nextRetention = Date.now() + (result.deleted === 25 ? 60000 : 900000);
+      } catch (err) {
+        console.error(
+          "[worker] retention cycle error:",
+          err instanceof Error ? err.message : "UNKNOWN_ERROR",
+        );
+        nextRetention = Date.now() + 60000;
+      }
     }
-    await processBatch(workerId, 5);
-    sweepCursor = await reconcileWalletBatch(sweepCursor);
+    try {
+      await processBatch(workerId, 5);
+    } catch (err) {
+      console.error(
+        "[worker] outbox batch error:",
+        err instanceof Error ? err.message : "UNKNOWN_ERROR",
+      );
+    }
+    try {
+      sweepCursor = await reconcileWalletBatch(sweepCursor);
+    } catch (err) {
+      console.error(
+        "[worker] wallet reconcile error:",
+        err instanceof Error ? err.message : "UNKNOWN_ERROR",
+      );
+    }
     if (process.argv.includes("--once")) break;
     if (!stopping) await setTimeout(1000);
   } while (!stopping);

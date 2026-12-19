@@ -1,6 +1,7 @@
 import "server-only";
 import type { Actor } from "../../../lib/logging/audit.ts";
 import { requirePermission } from "../../admin/domain/permissions.ts";
+import { assertSiteAsset } from "../../media/application/site-assets.ts";
 import {
   sponsorsSettingsSchema,
   defaultSponsorsSettings,
@@ -16,10 +17,11 @@ export async function saveSponsorsSettings(
   expectedRevision: number,
 ) {
   requirePermission(actor, "content.write");
-  return writeSetting(
-    actor,
-    "sponsors",
-    sponsorsSettingsSchema.parse(input),
-    expectedRevision,
-  );
+  const data = sponsorsSettingsSchema.parse(input);
+  for (const sponsor of data.sponsors) {
+    if (sponsor.logoUrl && sponsor.logoUrl.trim() !== "") {
+      await assertSiteAsset(sponsor.logoUrl, "all", "image");
+    }
+  }
+  return writeSetting(actor, "sponsors", data, expectedRevision);
 }

@@ -13,6 +13,7 @@ import {
 import type { Actor } from "../lib/logging/audit.ts";
 import { appendAudit } from "../lib/logging/audit.ts";
 import { requirePermission } from "../modules/admin/domain/permissions.ts";
+import { SubmissionError } from "../modules/forms/domain/submission-error.ts";
 
 export async function claimJobs(
   workerId: string,
@@ -25,7 +26,13 @@ export async function claimJobs(
   const owner = workerId + ":" + randomUUID();
   return withTransaction(async (tx) => {
     await tx.execute(
-      sql`update outbox set status='dead',lease_owner=null,lease_until=null,last_error_code='LEASE_EXPIRED' where status='processing' and lease_until<=clock_timestamp() and attempts>=${MAX_ATTEMPTS}`,
+      sql`with expired as (
+        select id from outbox
+        where status='processing' and lease_until<=clock_timestamp() and attempts>=${MAX_ATTEMPTS}
+        for update skip locked
+      )
+      update outbox o set status='dead',lease_owner=null,lease_until=null,last_error_code='LEASE_EXPIRED'
+      from expired where o.id=expired.id`,
     );
     const rows = await tx.execute(sql`with picked as (
    select id from outbox where attempts<${MAX_ATTEMPTS} and ((status='pending' and available_at<=clock_timestamp()) or (status='processing' and lease_until<=clock_timestamp()))
@@ -63,13 +70,17 @@ export async function retryOrDeadLetter(
   return rows.length === 1;
 }
 export async function retryJob(actor: Actor, jobId: string) {
-  requirePermission(actor, "system.read");
-  z.uuid().parse(jobId);
+  requirePermission(actor, "admins.manage");
+  if (!z.uuid().safeParse(jobId).success) {
+    throw new SubmissionError(400, "Geçersiz iş kimliği");
+  }
   return withTransaction(async (tx) => {
     const rows = await tx.execute(
       sql`update outbox set status='pending',attempts=0,available_at=clock_timestamp(),lease_owner=null,lease_until=null,last_error_code=null where id=${jobId}::uuid and status='dead' returning id`,
     );
-    if (!rows.length) throw Error("Yeniden denenecek iş bulunamadı");
+    if (!rows.length) {
+      throw new SubmissionError(404, "Yeniden denenecek iş bulunamadı");
+    }
     await appendAudit(
       tx,
       actor,

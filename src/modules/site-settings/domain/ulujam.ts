@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isSafeLinkUrl, isSafeMediaUrl } from "./url-validation.ts";
 export function youtubeVideoId(value: string): string | null {
   try {
     if (/[\s\\]/.test(value)) return null;
@@ -46,10 +47,19 @@ export const ulujamSettingsSchema = z
       ),
     videoTitle: z.string().trim().min(1).max(160),
     videoDescription: z.string().trim().max(2000),
-    videoCover: z.string().min(1).max(500),
+    videoCover: z
+      .string()
+      .min(1)
+      .max(500)
+      .refine(isSafeMediaUrl, "Geçersiz kapak görseli bağlantısı"),
     videoPublished: z.boolean(),
     formId: z.uuid().nullable().optional(),
-    applicationUrl: z.string().trim().max(1000).optional(),
+    applicationUrl: z
+      .string()
+      .trim()
+      .max(1000)
+      .refine((v) => v === "" || isSafeLinkUrl(v), "Geçersiz başvuru bağlantısı")
+      .optional(),
     managedFormIds: z.array(z.uuid()).max(100).default([]),
     applicationPublished: z.boolean(),
     applicationTitle: z.string().trim().min(1).max(160),

@@ -34,7 +34,7 @@ async function targetAvailable(tx: DbTx, url: string, now: Date) {
   if (!match) return false;
   const table = sql.identifier("events");
   const rows = await tx.execute(
-    sql`select id from ${table} where slug=${match[2]} and status in ('scheduled','published','ended','cancelled') and publish_at<=${now.toISOString()} and (unpublish_at is null or unpublish_at>${now.toISOString()})`,
+    sql`select id from ${table} where slug=${match[2]} and status in ('scheduled','published','ended','cancelled') and publish_at<=${now.toISOString()}`,
   );
   return !!rows.length;
 }

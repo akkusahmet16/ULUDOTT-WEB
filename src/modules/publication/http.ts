@@ -14,6 +14,11 @@ const headers = {
 const json = (data: unknown, status = 200) =>
   Response.json(data, { status, headers });
 async function body(request: Request) {
+  const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
+  const mediaType = contentType.split(";")[0]?.trim() ?? "";
+  if (mediaType !== "application/json") {
+    throw Error("Geçersiz içerik türü");
+  }
   const reader = request.body?.getReader();
   if (!reader) throw Error("Geçersiz istek");
   let size = 0,
@@ -21,7 +26,7 @@ async function body(request: Request) {
   const chunks: Uint8Array[] = [];
   const timer = setTimeout(() => {
     timedOut = true;
-    void reader.cancel();
+    void reader.cancel().catch(() => {});
   }, 10000);
   try {
     while (true) {
@@ -30,7 +35,7 @@ async function body(request: Request) {
       if (done) break;
       size += value.byteLength;
       if (size > 128 * 1024) {
-        await reader.cancel();
+        await reader.cancel().catch(() => {});
         throw Error("İstek çok büyük");
       }
       chunks.push(value);
@@ -86,8 +91,10 @@ export function handler(type: ContentType) {
         })
         .parse(await body(request));
       if (d.action === "delete") {
-        if (!d.id) throw Error("Silinecek içerik kimliği gerekli");
-        await remove(type, d.id, session.actor);
+        if (!d.id || !d.expectedRevision || !d.confirmed) {
+          throw Error("İşlem onayı ve sürüm gerekli");
+        }
+        await remove(type, d.id, session.actor, d.expectedRevision);
         revalidateTag(type === "event" ? CACHE_TAGS.events : CACHE_TAGS.announcements, { expire: 0 });
         return json({ success: true, id: d.id });
       }

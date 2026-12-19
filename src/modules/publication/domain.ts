@@ -38,13 +38,15 @@ export function windowCheck(v: {
   return !v.unpublishAt || !v.publishAt || v.unpublishAt > v.publishAt;
 }
 export function eventCtaUrl(value: string) {
-  if (/^\/(?!\/)[^\s]*$/.test(value)) return true;
+  if (/[\s\\\u0000-\u001F\u007F]/.test(value)) return false;
+  if (/^\/(?!\/|\\)[^\s\\]*$/.test(value)) return true;
   try {
     const u = new URL(value);
     return (
-      (u.protocol === "https:" || u.protocol === "http:") &&
+      u.protocol === "https:" &&
       !u.username &&
-      !u.password
+      !u.password &&
+      u.hostname.length > 0
     );
   } catch {
     return false;
@@ -74,7 +76,13 @@ export const eventInput = z
       .default(null),
     ctaLabel: z.string().trim().max(80).nullable().default(null),
     featuredPosition: z.int().min(0).max(1000).nullable().default(null),
-    posterUrl: z.string().trim().max(1000).nullable().default(null),
+    posterUrl: z
+      .string()
+      .trim()
+      .max(1000)
+      .refine((v) => v === "" || eventCtaUrl(v), "Geçersiz afiş bağlantısı")
+      .nullable()
+      .default(null),
   })
   .refine(windowCheck, "Geçersiz yayın penceresi")
   .refine(

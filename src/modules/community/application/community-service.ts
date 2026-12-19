@@ -90,6 +90,8 @@ export async function verifyAndGrantMemberCard(input: {
   };
 }
 
+export const MEMBER_GRANT_TTL_MS = 24 * 60 * 60 * 1000;
+
 export async function getMemberCardByToken(token: string): Promise<{
   grantId: string;
   token: string;
@@ -103,6 +105,7 @@ export async function getMemberCardByToken(token: string): Promise<{
     .select({
       grantId: memberCardGrants.id,
       grantStatus: memberCardGrants.status,
+      grantCreatedAt: memberCardGrants.createdAt,
       fullName: communityMembers.fullName,
       email: communityMembers.email,
       facultyDepartment: communityMembers.facultyDepartment,
@@ -123,7 +126,10 @@ export async function getMemberCardByToken(token: string): Promise<{
       ),
     );
 
-  if (!record) {
+  if (
+    !record ||
+    Date.now() - record.grantCreatedAt.getTime() > MEMBER_GRANT_TTL_MS
+  ) {
     throw new SubmissionError(404, "Kart bulunamadı veya geçerliliğini yitirdi");
   }
 
@@ -173,7 +179,7 @@ export async function verifyAndGrantMemberCardViaSks(input: {
       fullName: sksResult.fullName,
       normalizedName,
       email: normalizedEmail,
-      period: "2026 - 2027",
+      period: process.env.BUU_SKS_PERIOD_LABEL?.trim() || "2026 - 2027",
       role: "member",
       status: "active",
       lastSyncedAt: new Date(),
@@ -181,11 +187,18 @@ export async function verifyAndGrantMemberCardViaSks(input: {
     .onConflictDoUpdate({
       target: communityMembers.email,
       set: {
-        status: "active",
         lastSyncedAt: new Date(),
+        // Never reactivate locally revoked members automatically.
       },
     })
-    .returning({ id: communityMembers.id });
+    .returning({ id: communityMembers.id, status: communityMembers.status });
+
+  if (!member || member.status !== "active") {
+    return {
+      success: false as const,
+      error: "NOT_MEMBER" as const,
+    };
+  }
 
   const grantToken = await issueMemberGrant(member.id);
 
