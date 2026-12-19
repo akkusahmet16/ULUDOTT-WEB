@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { getLocale } from "../../../../i18n/server.ts";
 import { getOwnCard } from "../../../../modules/cards/application/card-service";
 import { WebCard } from "../../../../modules/cards/ui/web-card";
+import { SubmissionError } from "../../../../modules/forms/domain/submission-error";
 import { buildMetadata } from "../../../../seo/build-metadata.ts";
 export const dynamic = "force-dynamic";
 export const metadata = buildMetadata({ routeId: "privateCard" });
@@ -16,8 +17,11 @@ export default async function Page({
   let card;
   try {
     card = await getOwnCard(token);
-  } catch {
-    notFound();
+  } catch (e) {
+    if (e instanceof SubmissionError && (e.status === 404 || e.status === 410)) {
+      notFound();
+    }
+    throw e;
   }
   return (
     <main>

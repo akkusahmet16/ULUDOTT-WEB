@@ -65,7 +65,7 @@ export default async function Page({
           ) : null}
           {full.nextCursor && (
             <p>
-              <Link href={"/oyunlar?cursor=" + full.nextCursor}>
+              <Link href={"/oyunlar?cursor=" + encodeURIComponent(full.nextCursor)}>
                 {t("games.nextGamesLink")}
               </Link>
             </p>

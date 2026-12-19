@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Image from "next/image";
 import { formRequest } from "../../forms/ui/admin-fetch";
 import { SiteAssetPicker } from "../../media/ui/site-asset-picker";
@@ -12,6 +12,8 @@ export function PlacesEditor() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
+  const latestDataRef = useRef<PlacesSettings | null>(null);
+  latestDataRef.current = data;
 
   useEffect(() => {
     async function load() {
@@ -37,17 +39,23 @@ export function PlacesEditor() {
     setSaving(true);
     setStatusMessage("");
 
+    const submittedData = data;
     try {
       const res = await formRequest<{ data: PlacesSettings; revision: number }>(
         "/api/admin/places-settings",
         {
-          input: data,
+          input: submittedData,
           expectedRevision: revision,
         },
       );
-      setData(res.data);
       setRevision(res.revision);
-      setStatusMessage("Mekanlar bölümü başarıyla kaydedildi.");
+      const editedDuringSave = latestDataRef.current !== submittedData;
+      setData((current) => (current === submittedData ? res.data : current));
+      setStatusMessage(
+        editedDuringSave
+          ? "Mekanlar kaydedildi; kayıt sırasında yaptığınız yeni düzenlemeler korundu."
+          : "Mekanlar bölümü başarıyla kaydedildi.",
+      );
     } catch (err: unknown) {
       setStatusMessage("Hata: " + ((err instanceof Error ? err.message : "Hata") || "Kaydedilemedi."));
     } finally {
@@ -64,24 +72,32 @@ export function PlacesEditor() {
 
   function addVenueName(sceneIndex: number) {
     if (!data) return;
-    const list = [...data.scenes];
-    list[sceneIndex].names = [...list[sceneIndex].names, "Yeni Mekan Adı"];
+    const list = data.scenes.map((scene, i) =>
+      i === sceneIndex
+        ? { ...scene, names: [...scene.names, "Yeni Mekan Adı"] }
+        : scene,
+    );
     setData({ ...data, scenes: list });
   }
 
   function updateVenueName(sceneIndex: number, nameIndex: number, val: string) {
     if (!data) return;
-    const list = [...data.scenes];
-    const names = [...list[sceneIndex].names];
-    names[nameIndex] = val;
-    list[sceneIndex].names = names;
+    const list = data.scenes.map((scene, i) => {
+      if (i !== sceneIndex) return scene;
+      const names = [...scene.names];
+      names[nameIndex] = val;
+      return { ...scene, names };
+    });
     setData({ ...data, scenes: list });
   }
 
   function removeVenueName(sceneIndex: number, nameIndex: number) {
     if (!data) return;
-    const list = [...data.scenes];
-    list[sceneIndex].names = list[sceneIndex].names.filter((_, i) => i !== nameIndex);
+    const list = data.scenes.map((scene, i) =>
+      i === sceneIndex
+        ? { ...scene, names: scene.names.filter((_, idx) => idx !== nameIndex) }
+        : scene,
+    );
     setData({ ...data, scenes: list });
   }
 

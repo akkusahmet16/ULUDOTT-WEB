@@ -29,21 +29,34 @@ export function BotChallenge({
       onToken("");
       return;
     }
-    const id = api.render(node.current, {
-      sitekey: config.siteKey,
-      action,
-      callback: (token: string) => {
-        onToken(token);
-        setError(false);
-      },
-      "expired-callback": () => onToken(""),
-      "error-callback": () => {
-        onToken("");
-        setError(true);
-      },
-    });
+    let widgetId: string | undefined;
+    try {
+      widgetId = api.render(node.current, {
+        sitekey: config.siteKey,
+        action,
+        callback: (token: string) => {
+          onToken(token);
+          setError(false);
+        },
+        "expired-callback": () => onToken(""),
+        "error-callback": () => {
+          onToken("");
+          setError(true);
+        },
+      });
+    } catch {
+      onToken("");
+      setError(true);
+      return;
+    }
     return () => {
-      api.remove(id);
+      if (widgetId !== undefined) {
+        try {
+          api.remove(widgetId);
+        } catch {
+          // Ignore teardown errors if Turnstile already removed the widget
+        }
+      }
       onToken("");
     };
   }, [config, action, onToken, ready, resetKey]);

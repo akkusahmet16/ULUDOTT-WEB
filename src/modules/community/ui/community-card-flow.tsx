@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useTranslator } from "../../../i18n/client.tsx";
+import { isSafeGoogleWalletUrl } from "../../../lib/ui/sanitize-src.ts";
 
 const MEMBER_GRANT_STORAGE_KEY = "uludott_member_grant";
 
@@ -82,7 +83,7 @@ export function CommunityCardFlow() {
       });
 
       const data = await res.json();
-      if (!res.ok || typeof data.url !== "string") {
+      if (!res.ok || !isSafeGoogleWalletUrl(data.url)) {
         setWalletError(
           typeof data.error === "string"
             ? data.error

@@ -17,23 +17,42 @@ class PublicRequestError extends Error {
     this.fieldErrors = fieldErrors;
   }
 }
-export async function publicRequest(url: string, body: unknown) {
+async function readJsonSafe(response: Response): Promise<Record<string, unknown> | null> {
+  const ct = response.headers.get("content-type") ?? "";
+  if (!ct.includes("application/json")) return null;
+  try {
+    return (await response.json()) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function publicRequest<T = any>(
+  url: string,
+  body: unknown,
+): Promise<T> {
   const c = await fetch("/api/forms/csrf", { cache: "no-store" });
   if (!c.ok) throw Error(clientTrSlice.errors.requestNotVerified);
-  const { csrfToken } = await c.json();
+  const csrfData = await readJsonSafe(c);
+  if (!csrfData || typeof csrfData.csrfToken !== "string") {
+    throw Error(clientTrSlice.errors.requestNotVerified);
+  }
   const r = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "x-csrf-token": csrfToken },
+    headers: { "Content-Type": "application/json", "x-csrf-token": csrfData.csrfToken },
     body: JSON.stringify(body),
     cache: "no-store",
   });
-  const data = await r.json();
+  const data = await readJsonSafe(r);
   if (!r.ok)
     throw new PublicRequestError(
-      data.error ?? clientTrSlice.errors.operationFailed,
-      data.fieldErrors,
+      typeof data?.error === "string"
+        ? data.error
+        : clientTrSlice.errors.operationFailed,
+      (data?.fieldErrors as Record<string, string>) ?? {},
     );
-  return data;
+  if (!data) throw Error(clientTrSlice.errors.operationFailed);
+  return data as T;
 }
 export function PublicForm({
   slug,
@@ -63,6 +82,7 @@ export function PublicForm({
   const key = useRef<string | null>(null);
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy) return;
     setBusy(true);
     key.current ??= crypto.randomUUID();
     try {
@@ -77,7 +97,10 @@ export function PublicForm({
       if (definition.fields.some((field) => field.type === "file")) {
         const csrf = await fetch("/api/forms/csrf", { cache: "no-store" });
         if (!csrf.ok) throw Error(t("errors.requestNotVerified"));
-        const { csrfToken } = await csrf.json();
+        const csrfData = await readJsonSafe(csrf);
+        if (!csrfData || typeof csrfData.csrfToken !== "string") {
+          throw Error(t("errors.requestNotVerified"));
+        }
         const body = new FormData();
         body.set("payload", JSON.stringify(payload));
         for (const [id, file] of Object.entries(files.current)) {
@@ -85,21 +108,32 @@ export function PublicForm({
             body.set("file:" + id, file);
           }
         }
-        const response = await fetch("/api/forms/" + slug + "/submit", {
-          method: "POST",
-          headers: { "x-csrf-token": csrfToken },
-          body,
-          cache: "no-store",
-        });
-        data = await response.json();
+        const response = await fetch(
+          "/api/forms/" + encodeURIComponent(slug) + "/submit",
+          {
+            method: "POST",
+            headers: { "x-csrf-token": csrfData.csrfToken },
+            body,
+            cache: "no-store",
+          },
+        );
+        data = await readJsonSafe(response);
         if (!response.ok)
           throw new PublicRequestError(
-            data.error ?? t("errors.submissionFailedShort"),
-            data.fieldErrors,
+            typeof data?.error === "string"
+              ? data.error
+              : t("errors.submissionFailedShort"),
+            (data?.fieldErrors as Record<string, string>) ?? {},
           );
+        if (!data) throw Error(t("errors.submissionFailedShort"));
       } else
-        data = await publicRequest("/api/forms/" + slug + "/submit", payload);
-      setReceipt(data);
+        data = await publicRequest(
+          "/api/forms/" + encodeURIComponent(slug) + "/submit",
+          payload,
+        );
+      setReceipt(
+        data as { receiptToken: string; message: string; status: string },
+      );
       setAnswers({});
       files.current = {};
       setMessage("");
@@ -138,7 +172,7 @@ export function PublicForm({
           )}
         </p>
         <p>{t("forms.receiptStorageNotice")}</p>
-        <a href={"/makbuz#token=" + receipt.receiptToken}>
+        <a href={"/makbuz#token=" + encodeURIComponent(receipt.receiptToken)}>
           {t("forms.viewReceiptAndStatusLink")}
         </a>
       </section>

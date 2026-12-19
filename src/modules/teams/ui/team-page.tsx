@@ -13,6 +13,7 @@ export function TeamLogin({ token }: { token: string }) {
     <form
       onSubmit={async (e) => {
         e.preventDefault();
+        if (busy) return;
         setBusy(true);
         try {
           await publicRequest("/api/team/login", { token, password });
@@ -52,15 +53,23 @@ export function TeamLogin({ token }: { token: string }) {
 export function TeamLogout() {
   const t = useTranslator();
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   return (
     <>
       <button
+        type="button"
+        disabled={busy}
         onClick={async () => {
+          if (busy) return;
+          setBusy(true);
+          setError("");
           try {
             await publicRequest("/api/team/logout", {});
             location.reload();
           } catch {
             setError(t("teams.logoutError"));
+          } finally {
+            setBusy(false);
           }
         }}
       >

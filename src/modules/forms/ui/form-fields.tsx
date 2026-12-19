@@ -5,18 +5,18 @@ import type { ValidFormDefinition } from "../domain/form-version";
 import { evaluateVisibility } from "../domain/condition";
 import type { Answer, Answers } from "../domain/field-types";
 export const typeLabels: Record<string, string> = {
-  short_text: "Kısa cevap yazma sorusu",
+  short_text: clientTrSlice.forms.typeShortText,
   long_text: clientTrSlice.forms.typeLongText,
   email: clientTrSlice.forms.typeEmail,
   phone: clientTrSlice.forms.typePhone,
   number: clientTrSlice.forms.typeNumber,
   date: clientTrSlice.forms.typeDate,
   file: clientTrSlice.forms.typeFile,
-  single_choice: "Çoktan seçmeli soru",
-  multiple_choice: "Çoklu seçim sorusu",
+  single_choice: clientTrSlice.forms.typeSingleChoice,
+  multiple_choice: clientTrSlice.forms.typeMultipleChoice,
   dropdown: clientTrSlice.forms.typeDropdown,
   checkbox: clientTrSlice.forms.typeCheckbox,
-  radio: "Çoktan seçmeli soru (Radyo)",
+  radio: clientTrSlice.forms.typeRadio,
   rating: clientTrSlice.forms.typeRating,
   info: clientTrSlice.forms.typeInfo,
   section: clientTrSlice.forms.typeSection,
@@ -176,8 +176,10 @@ export function FormFields({
                           textDecoration: "underline",
                         }}
                       >
-                        {fileLinks[f.id].fileName} İndir (
-                        {Math.ceil(fileLinks[f.id].byteSize / 1024)} KiB)
+                        {t("forms.fileDownloadLink", {
+                          fileName: fileLinks[f.id].fileName,
+                          sizeKiB: Math.ceil(fileLinks[f.id].byteSize / 1024),
+                        })}
                       </a>
                     </p>
                   ) : (
@@ -229,21 +231,22 @@ export function FormFields({
                     )
                   }
                 >
-                  <option value="">Seviyenizi belirtin</option>
+                  <option value="">{t("forms.ratingPlaceholder")}</option>
                   {Array.from(
                     { length: (f.max ?? 5) - (f.min ?? 1) + 1 },
                     (_, i) => (f.min ?? 1) + i,
                   ).map((lvl) => {
                     const ratingLabels: Record<number, string> = {
-                      1: "1 - Başlangıç",
-                      2: "2 - Temel",
-                      3: "3 - Orta",
-                      4: "4 - İleri",
-                      5: "5 - Uzman",
+                      1: t("forms.ratingLevel1"),
+                      2: t("forms.ratingLevel2"),
+                      3: t("forms.ratingLevel3"),
+                      4: t("forms.ratingLevel4"),
+                      5: t("forms.ratingLevel5"),
                     };
                     return (
                       <option key={lvl} value={lvl}>
-                        {ratingLabels[lvl] ?? `Seviye ${lvl}`}
+                        {ratingLabels[lvl] ??
+                          t("forms.ratingLevelFallback", { level: lvl })}
                       </option>
                     );
                   })}

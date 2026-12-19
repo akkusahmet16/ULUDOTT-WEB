@@ -1,7 +1,7 @@
 "use client";
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog } from "../../../components/design-system/dialog";
 import { formatDate } from "../../../i18n/format.ts";
 import { ContentView } from "../../publication/ui/content-view";
@@ -57,6 +57,8 @@ export function EventEditor({ canCreate = false }: { canCreate?: boolean }) {
   const [mobile, setMobile] = useState(true);
   const [posterUrl, setPosterUrl] = useState("");
   const [pending, setPending] = useState<ContentRecord | "new" | null>(null);
+  const chooseSeqRef = useRef(0);
+  const chooseAbortRef = useRef<AbortController | null>(null);
 
   async function refresh() {
     const response = await fetch("/api/admin/events", { cache: "no-store" });
@@ -77,28 +79,51 @@ export function EventEditor({ canCreate = false }: { canCreate?: boolean }) {
       );
       return;
     }
+    chooseAbortRef.current?.abort();
+    const seq = ++chooseSeqRef.current;
     if (item === "new") {
+      chooseAbortRef.current = null;
       setSelected(null);
       setKind("general");
       setPosterUrl("");
     } else {
-      const response = await fetch(`/api/admin/events?preview=${item.id}`, {
-        cache: "no-store",
-      });
-      if (!response.ok) {
+      const controller = new AbortController();
+      chooseAbortRef.current = controller;
+      try {
+        const response = await fetch(
+          `/api/admin/events?preview=${encodeURIComponent(item.id)}`,
+          {
+            cache: "no-store",
+            signal: controller.signal,
+          },
+        );
+        if (seq !== chooseSeqRef.current) return;
+        if (!response.ok) {
+          setMessage("Etkinlik alınamadı");
+          return;
+        }
+        const data = await response.json();
+        if (seq !== chooseSeqRef.current) return;
+        setSelected(data);
+        setKind(data.kind);
+        setPosterUrl(
+          data.posterUrl ||
+            (data.image?.url ??
+              (data.image?.id?.startsWith("/") ? data.image.id : "")) ||
+            "",
+        );
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (seq !== chooseSeqRef.current) return;
         setMessage("Etkinlik alınamadı");
         return;
+      } finally {
+        if (chooseAbortRef.current === controller) {
+          chooseAbortRef.current = null;
+        }
       }
-      const data = await response.json();
-      setSelected(data);
-      setKind(data.kind);
-      setPosterUrl(
-        data.posterUrl ||
-          (data.image?.url ??
-            (data.image?.id?.startsWith("/") ? data.image.id : "")) ||
-          "",
-      );
     }
+    if (seq !== chooseSeqRef.current) return;
     setPreview(null);
     setDirty(false);
     setPending(null);
@@ -109,11 +134,18 @@ export function EventEditor({ canCreate = false }: { canCreate?: boolean }) {
     void refresh().catch((error) => setMessage(error.message));
     void refreshMedia().catch(() => {});
     const id = new URLSearchParams(location.search).get("event");
-    if (id && /^[a-f0-9-]{36}$/.test(id))
-      void fetch(`/api/admin/events?preview=${id}`, { cache: "no-store" })
+    if (id && /^[a-f0-9-]{36}$/.test(id)) {
+      const controller = new AbortController();
+      chooseAbortRef.current = controller;
+      const seq = ++chooseSeqRef.current;
+      void fetch(`/api/admin/events?preview=${encodeURIComponent(id)}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      })
         .then(async (response) => {
-          if (!response.ok) return;
+          if (seq !== chooseSeqRef.current || !response.ok) return;
           const data = await response.json();
+          if (seq !== chooseSeqRef.current) return;
           setSelected(data);
           setKind(data.kind);
           setPosterUrl(
@@ -123,9 +155,25 @@ export function EventEditor({ canCreate = false }: { canCreate?: boolean }) {
               "",
           );
         })
-        .catch(() => setMessage("Etkinlik alınamadı"));
+        .catch((err) => {
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          if (seq !== chooseSeqRef.current) return;
+          setMessage("Etkinlik alınamadı");
+        })
+        .finally(() => {
+          if (chooseAbortRef.current === controller) {
+            chooseAbortRef.current = null;
+          }
+        });
+    }
+    return () => {
+      chooseAbortRef.current?.abort();
+    };
   }, []);
   async function mutate(body: Record<string, unknown>) {
+    chooseAbortRef.current?.abort();
+    chooseAbortRef.current = null;
+    chooseSeqRef.current += 1;
     setBusy(true);
     setMessage("");
     try {

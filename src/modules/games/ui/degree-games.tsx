@@ -5,7 +5,7 @@ import { degreeGames } from "../domain/degree-games";
 import type { HistoricalResult } from "../domain/historical-result";
 import type { ManualGame } from "../../site-settings/domain/homepage";
 import type { ArchiveGame } from "../../site-settings/domain/archives";
-import { sanitizeMediaSrc } from "../../media/domain/sanitize-src";
+import { sanitizeHref, sanitizeMediaSrc } from "../../../lib/ui/sanitize-src.ts";
 
 export function DegreeGames({
   results,
@@ -44,11 +44,14 @@ export function DegreeGames({
                 {game.description}
               </p>
             )}
-            {game.itchUrl ? (
-              <a href={game.itchUrl} target="_blank" rel="noopener noreferrer">
-                {t("ulujam.openGameOnItch", { title: game.title })}
-              </a>
-            ) : null}
+            {(() => {
+              const safeUrl = sanitizeHref(game.itchUrl);
+              return safeUrl ? (
+                <a href={safeUrl} target="_blank" rel="noopener noreferrer">
+                  {t("ulujam.openGameOnItch", { title: game.title })}
+                </a>
+              ) : null;
+            })()}
           </article>
         ))}
       </div>
@@ -86,11 +89,14 @@ export function DegreeGames({
                   {game.description}
                 </p>
               )}
-              {game.itchUrl ? (
-                <a href={game.itchUrl} target="_blank" rel="noopener noreferrer">
-                  {t("ulujam.openGameOnItch", { title: game.title })}
-                </a>
-              ) : null}
+              {(() => {
+                const safeUrl = sanitizeHref(game.itchUrl);
+                return safeUrl ? (
+                  <a href={safeUrl} target="_blank" rel="noopener noreferrer">
+                    {t("ulujam.openGameOnItch", { title: game.title })}
+                  </a>
+                ) : null;
+              })()}
             </article>
           ))}
       </div>
@@ -118,11 +124,14 @@ export function DegreeGames({
               {t("ulujam.heading", { year })} · {t("ulujam.rankBadge", { rank: result.rank })}
             </p>
             <h3>{game.title}</h3>
-            {result.itchUrl ? (
-              <a href={result.itchUrl} target="_blank" rel="noopener noreferrer">
-                {t("ulujam.openGameOnItch", { title: game.title })}
-              </a>
-            ) : null}
+            {(() => {
+              const safeUrl = sanitizeHref(result.itchUrl);
+              return safeUrl ? (
+                <a href={safeUrl} target="_blank" rel="noopener noreferrer">
+                  {t("ulujam.openGameOnItch", { title: game.title })}
+                </a>
+              ) : null;
+            })()}
           </article>
         );
       })}

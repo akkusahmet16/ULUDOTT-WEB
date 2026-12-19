@@ -27,7 +27,16 @@ export function Countdown({
   const [now, setNow] = useState(() => new Date(initialNow));
   useEffect(() => {
     if (!startAt) return;
-    const timer = setInterval(() => setNow(new Date()), 1000);
+    const target = new Date(startAt);
+    if (!Number.isFinite(target.getTime())) return;
+    if (target.getTime() <= Date.now()) return;
+    const timer = setInterval(() => {
+      const current = new Date();
+      setNow(current);
+      if (target.getTime() <= current.getTime()) {
+        clearInterval(timer);
+      }
+    }, 1000);
     return () => clearInterval(timer);
   }, [startAt]);
   const state = countdownState(startAt ? new Date(startAt) : null, now);

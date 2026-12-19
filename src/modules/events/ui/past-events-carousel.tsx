@@ -22,6 +22,7 @@ export function PastEventsCarousel({ slides }: { slides: PastEventSlide[] }) {
   const count = slides.length;
   const goTo = useCallback(
     (index: number) => {
+      if (count <= 0) return;
       const next = (index + count) % count;
       track.current?.scrollTo({
         left: next * track.current.clientWidth,

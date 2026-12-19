@@ -3,6 +3,7 @@ import { connection } from "next/server";
 import Link from "next/link";
 import { DEFAULT_LOCALE, type Locale } from "../../../i18n/config.ts";
 import { getTranslator } from "../../../i18n/translate.ts";
+import { sanitizeHref } from "../../../lib/ui/sanitize-src.ts";
 import type { UlujamPresentation } from "../../site-settings/domain/ulujam";
 export async function UlujamComingSoon({
   year,
@@ -47,13 +48,16 @@ export async function UlujamComingSoon({
         >
           <h2>{presentation.application.title}</h2>
           <p>{presentation.application.description}</p>
-          {presentation.application.url ? (
-            <Link className="button" href={presentation.application.url}>
-              {presentation.application.buttonLabel}
-            </Link>
-          ) : (
-            <p role="status">{presentation.application.message}</p>
-          )}
+          {(() => {
+            const safeUrl = sanitizeHref(presentation.application.url);
+            return safeUrl ? (
+              <Link className="button" href={safeUrl}>
+                {presentation.application.buttonLabel}
+              </Link>
+            ) : (
+              <p role="status">{presentation.application.message}</p>
+            );
+          })()}
         </section>
       )}
     </section>

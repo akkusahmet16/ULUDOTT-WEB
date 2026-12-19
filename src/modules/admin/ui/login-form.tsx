@@ -4,14 +4,24 @@ import { useRouter } from "next/navigation";
 async function mutate(path: string, body?: unknown) {
   const csrf = await fetch("/api/admin/csrf", { cache: "no-store" });
   if (!csrf.ok) throw new Error("İstek doğrulanamadı");
-  const { csrfToken } = await csrf.json();
+  const csrfData = await csrf.json().catch(() => null);
+  if (!csrfData || typeof csrfData.csrfToken !== "string") {
+    throw new Error("İstek doğrulanamadı");
+  }
   const r = await fetch(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "x-csrf-token": csrfToken },
+    headers: { "Content-Type": "application/json", "x-csrf-token": csrfData.csrfToken },
     body: body ? JSON.stringify(body) : undefined,
   });
-  const data = await r.json();
-  if (!r.ok) throw new Error(data.error ?? "İşlem tamamlanamadı");
+  const isJson = r.headers.get("content-type")?.includes("application/json");
+  const data = isJson ? await r.json().catch(() => null) : null;
+  if (!r.ok) {
+    throw new Error(
+      data && typeof data.error === "string"
+        ? data.error
+        : `İşlem tamamlanamadı (HTTP ${r.status})`,
+    );
+  }
 }
 export function LoginForm() {
   const router = useRouter(),

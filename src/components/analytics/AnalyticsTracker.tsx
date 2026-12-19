@@ -3,6 +3,21 @@
 import { useEffect, useRef, Suspense } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 
+const EXCLUDED_ANALYTICS_PREFIXES = [
+  "/admin",
+  "/api",
+  "/kart",
+  "/takim",
+  "/yayin-onayi",
+] as const;
+
+export function shouldTrackAnalyticsPath(pathname: string | null | undefined): boolean {
+  if (!pathname) return false;
+  return !EXCLUDED_ANALYTICS_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+}
+
 function TrackerInner() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -15,7 +30,7 @@ function TrackerInner() {
   }, []);
 
   useEffect(() => {
-    if (!pathname || pathname.startsWith("/admin") || pathname.startsWith("/api")) {
+    if (!shouldTrackAnalyticsPath(pathname)) {
       return;
     }
 

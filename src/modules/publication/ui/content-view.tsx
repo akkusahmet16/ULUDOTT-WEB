@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { DEFAULT_LOCALE, type Locale } from "../../../i18n/config.ts";
 import { getTranslator } from "../../../i18n/translate.ts";
+import { sanitizeHref } from "../../../lib/ui/sanitize-src.ts";
 import {
   formatInstant,
   type ContentRecord,
@@ -76,27 +77,29 @@ export function ContentView({
             </p>
           )}
           <p className="content-body">{item.description}</p>
-          {(item.ctaUrl?.trim() ||
-            ("applicationUrl" in item && item.applicationUrl)) && (
-            <Link
-              className="button"
-              href={
-                (item.ctaUrl?.trim() ||
-                  ("applicationUrl" in item ? item.applicationUrl : ""))!
-              }
-            >
-              {item.ctaLabel?.trim() || t("common.apply")}
-            </Link>
-          )}
+          {(() => {
+            const safeCta = sanitizeHref(
+              item.ctaUrl?.trim() ||
+                ("applicationUrl" in item ? item.applicationUrl : ""),
+            );
+            return safeCta ? (
+              <Link className="button" href={safeCta}>
+                {item.ctaLabel?.trim() || t("common.apply")}
+              </Link>
+            ) : null;
+          })()}
         </>
       ) : (
         <>
           <p className="content-body">{item.body}</p>
-          {item.ctaUrl && item.ctaLabel && (
-            <a className="button" href={item.ctaUrl} rel="noopener noreferrer">
-              {item.ctaLabel}
-            </a>
-          )}
+          {(() => {
+            const safeCta = sanitizeHref(item.ctaUrl);
+            return safeCta && item.ctaLabel ? (
+              <a className="button" href={safeCta} rel="noopener noreferrer">
+                {item.ctaLabel}
+              </a>
+            ) : null;
+          })()}
           {item.eventId && <p>{t("events.announcementRelatedToEvent")}</p>}
         </>
       )}
@@ -141,19 +144,22 @@ export function ContentCard({
       {type === "event" && item.startsAt && (
         <p>{formatInstant(item.startsAt, locale)}</p>
       )}
-      {type === "event" && item.applicationUrl && (
-        <Link className="button" href={item.applicationUrl}>
-          {t("common.apply")}
+      {type === "event" && (() => {
+        const safeAppUrl = sanitizeHref(item.applicationUrl);
+        return safeAppUrl ? (
+          <Link className="button" href={safeAppUrl}>
+            {t("common.apply")}
+          </Link>
+        ) : null;
+      })()}
+      {type === "event" && (
+        <Link
+          className="button secondary"
+          href={`/etkinlikler/${encodeURIComponent(item.slug)}`}
+        >
+          {t("events.eventDetailsButton")}
         </Link>
       )}
-      <Link
-        className="button secondary"
-        href={`/${type === "event" ? "etkinlikler" : "duyurular"}/${item.slug}`}
-      >
-        {type === "event"
-          ? t("events.eventDetailsButton")
-          : t("events.announcementDetailsButton")}
-      </Link>
     </article>
   );
 }

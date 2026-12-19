@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Image from "next/image";
 import { formRequest } from "../../forms/ui/admin-fetch";
 import { SiteAssetPicker } from "../../media/ui/site-asset-picker";
@@ -15,6 +15,8 @@ export function HomepageEditor() {
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
   const [activeTab, setActiveTab] = useState<"story" | "world">("story");
+  const latestDataRef = useRef<HomepageSettings | null>(null);
+  latestDataRef.current = data;
 
   useEffect(() => {
     async function load() {
@@ -49,17 +51,23 @@ export function HomepageEditor() {
     setSaving(true);
     setStatusMessage("");
 
+    const submittedData = data;
     try {
       const res = await formRequest<{ data: HomepageSettings; revision: number }>(
         "/api/admin/homepage-settings",
         {
-          input: data,
+          input: submittedData,
           expectedRevision: revision,
         },
       );
-      setData(res.data);
       setRevision(res.revision);
-      setStatusMessage("Değişiklikler başarıyla kaydedildi ve ana sayfada yayına alındı.");
+      const editedDuringSave = latestDataRef.current !== submittedData;
+      setData((current) => (current === submittedData ? res.data : current));
+      setStatusMessage(
+        editedDuringSave
+          ? "Değişiklikler kaydedildi; kayıt sırasında yaptığınız yeni düzenlemeler korundu."
+          : "Değişiklikler başarıyla kaydedildi ve ana sayfada yayına alındı.",
+      );
     } catch (err: unknown) {
       setStatusMessage("Hata: " + ((err instanceof Error ? err.message : "Hata") || "Kaydedilemedi."));
     } finally {

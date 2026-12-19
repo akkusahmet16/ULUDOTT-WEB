@@ -3,29 +3,13 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useTranslator } from "../../i18n/client.tsx";
+import {
+  extractYouTubeVideoId,
+  sanitizeHref,
+  sanitizeMediaSrc,
+} from "../../lib/ui/sanitize-src.ts";
 import type { UlujamPresentation } from "../../modules/site-settings/domain/ulujam";
 import type { HomepageSettings } from "../../modules/site-settings/domain/homepage";
-function extractVideoId(value?: string | null): string | null {
-  if (!value || !value.trim()) return null;
-  const trimmed = value.trim();
-  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
-  try {
-    const url = new URL(trimmed);
-    const host = url.hostname;
-    const parts = url.pathname.split("/").filter(Boolean);
-    const id =
-      host === "youtu.be" && parts.length === 1
-        ? parts[0]
-        : host.includes("youtube.com") && url.pathname === "/watch"
-          ? url.searchParams.get("v")
-          : parts.length === 2 && ["embed", "shorts", "live"].includes(parts[0])
-            ? parts[1]
-            : null;
-    return id && /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null;
-  } catch {
-    return null;
-  }
-}
 
 export function StoryPanels({
   degreeContent,
@@ -50,10 +34,18 @@ export function StoryPanels({
     trigger.current?.focus();
   };
 
-  const customVideoId = extractVideoId(settings?.ulujamVideoUrl);
-  const effectiveVideoId = customVideoId ?? presentation.videoId;
-  const effectiveVideoCover =
-    settings?.ulujamVideoCover || presentation.videoCover;
+  const customVideoId = extractYouTubeVideoId(settings?.ulujamVideoUrl);
+  const effectiveVideoId = customVideoId ?? extractYouTubeVideoId(presentation.videoId);
+  const effectiveVideoCover = sanitizeMediaSrc(
+    settings?.ulujamVideoCover || presentation.videoCover,
+    presentation.videoCover,
+  );
+  const safeApplicationUrl = sanitizeHref(presentation.application.url);
+  const safeYoutubeWatchUrl = customVideoId
+    ? `https://youtu.be/${customVideoId}`
+    : effectiveVideoId
+      ? `https://youtu.be/${effectiveVideoId}`
+      : null;
   const effectiveVideoTitle =
     settings?.ulujamVideoTitle || presentation.videoTitle;
   const effectiveVideoDescription =
@@ -115,7 +107,10 @@ export function StoryPanels({
             data-open-story={id}
           >
             <Image
-              src={art}
+              src={sanitizeMediaSrc(
+                art,
+                "/community/01-anasayfa/anasayfa-ulujam-panel.webp",
+              )}
               alt=""
               width={1080}
               height={1600}
@@ -158,10 +153,10 @@ export function StoryPanels({
             </p>
             <h2>{presentation.application.title}</h2>
             <p>{presentation.application.description}</p>
-            {presentation.application.url ? (
+            {safeApplicationUrl ? (
               <Link
                 className="button"
-                href={presentation.application.url}
+                href={safeApplicationUrl}
                 onClick={close}
               >
                 {presentation.application.buttonLabel}
@@ -217,13 +212,9 @@ export function StoryPanels({
             <Link className="button secondary" href="/ulujam" onClick={close}>
               {t("common.discoverUlujam")}
             </Link>
-            {effectiveVideoId && (
+            {safeYoutubeWatchUrl && (
               <a
-                href={
-                  settings?.ulujamVideoUrl?.startsWith("http")
-                    ? settings.ulujamVideoUrl
-                    : `https://youtu.be/${effectiveVideoId}`
-                }
+                href={safeYoutubeWatchUrl}
                 target="_blank"
                 rel="noopener noreferrer"
               >
@@ -242,6 +233,9 @@ export function StoryPanels({
           e.preventDefault();
           close();
         }}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) close();
+        }}
       >
         <div className="dialog-toolbar">
           <span>
@@ -256,10 +250,10 @@ export function StoryPanels({
         </div>
         <div className="degree-dialog-cover">
           <Image
-            src={
-              settings?.gamesDialogCover ||
-              "/community/06-oyunlar/derece-oyunlari-kapak.webp"
-            }
+            src={sanitizeMediaSrc(
+              settings?.gamesDialogCover,
+              "/community/06-oyunlar/derece-oyunlari-kapak.webp",
+            )}
             alt=""
             width={1920}
             height={1080}

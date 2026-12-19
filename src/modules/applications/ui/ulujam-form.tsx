@@ -149,7 +149,7 @@ export function UlujamForm({
     }
   }
   async function submit() {
-    if (!check() || !publicForm) return;
+    if (busy || !check() || !publicForm) return;
     setBusy(true);
     key.current ??= crypto.randomUUID();
     try {
@@ -162,7 +162,7 @@ export function UlujamForm({
         idempotencyKey: key.current,
         website: "",
       });
-      setReceipt(result);
+      setReceipt(result as typeof receipt);
       setAnswers({});
       setPassword("");
       setTeamId("");
@@ -184,7 +184,7 @@ export function UlujamForm({
     }
   }
   async function more() {
-    if (!publicForm || !cursor) return;
+    if (busy || !publicForm || !cursor) return;
     setBusy(true);
     try {
       const response = await fetch(
@@ -194,12 +194,16 @@ export function UlujamForm({
           encodeURIComponent(cursor),
         { cache: "no-store" },
       );
+      const ct = response.headers.get("content-type") ?? "";
+      if (!ct.includes("application/json")) {
+        throw Error(t("errors.teamsLoadFailed"));
+      }
       const data = await response.json();
       if (!response.ok) throw Error(t("errors.teamsLoadFailed"));
-      setOptions([
-        ...options,
+      setOptions((prev) => [
+        ...prev,
         ...data.items.filter(
-          (tItem: TeamOption) => !options.some((o) => o.id === tItem.id),
+          (tItem: TeamOption) => !prev.some((o) => o.id === tItem.id),
         ),
       ]);
       setCursor(data.nextCursor);
@@ -221,13 +225,13 @@ export function UlujamForm({
             locale,
           )}
         </p>
-        <a href={"/makbuz#token=" + receipt.receiptToken}>
+        <a href={"/makbuz#token=" + encodeURIComponent(receipt.receiptToken)}>
           {t("forms.viewReceiptAndStatusLink")}
         </a>
         {receipt.card && (
           <p>
             {t("forms.cardStorageNotice")}{" "}
-            <a href={"/kart/" + receipt.card.token}>
+            <a href={"/kart/" + encodeURIComponent(receipt.card.token)}>
               {t("forms.openPersonalCardLink")}
             </a>
           </p>
@@ -235,7 +239,7 @@ export function UlujamForm({
         {receipt.team && (
           <>
             <p>{t("forms.teamStorageNotice")}</p>
-            <a href={"/takim/" + receipt.team.token}>
+            <a href={"/takim/" + encodeURIComponent(receipt.team.token)}>
               {t("forms.openTeamPageLink")}
             </a>
             {receipt.team.password && (

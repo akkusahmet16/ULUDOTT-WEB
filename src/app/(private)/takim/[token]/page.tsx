@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
+import { ZodError } from "zod";
 import { getLocale } from "../../../../i18n/server.ts";
 import { getTranslator } from "../../../../i18n/translate.ts";
 import { getTeamView } from "../../../../modules/teams/application/team-access";
@@ -35,7 +36,13 @@ export default async function Page({
           </div>
         </main>
       );
-    notFound();
+    if (
+      (e instanceof SubmissionError && e.status === 404) ||
+      e instanceof ZodError
+    ) {
+      notFound();
+    }
+    throw e;
   }
   return (
     <main className={styles.page}>

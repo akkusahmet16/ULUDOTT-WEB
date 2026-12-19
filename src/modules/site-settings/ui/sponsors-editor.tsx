@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Image from "next/image";
 import { formRequest } from "../../forms/ui/admin-fetch";
 import { SiteAssetPicker } from "../../media/ui/site-asset-picker";
@@ -12,6 +12,8 @@ export function SponsorsEditor() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
+  const latestDataRef = useRef<SponsorsSettings | null>(null);
+  latestDataRef.current = data;
 
   useEffect(() => {
     async function load() {
@@ -37,17 +39,23 @@ export function SponsorsEditor() {
     setSaving(true);
     setStatusMessage("");
 
+    const submittedData = data;
     try {
       const res = await formRequest<{ data: SponsorsSettings; revision: number }>(
         "/api/admin/sponsors-settings",
         {
-          input: data,
+          input: submittedData,
           expectedRevision: revision,
         },
       );
-      setData(res.data);
       setRevision(res.revision);
-      setStatusMessage("Sponsorlar başarıyla güncellendi.");
+      const editedDuringSave = latestDataRef.current !== submittedData;
+      setData((current) => (current === submittedData ? res.data : current));
+      setStatusMessage(
+        editedDuringSave
+          ? "Sponsorlar kaydedildi; kayıt sırasında yaptığınız yeni düzenlemeler korundu."
+          : "Sponsorlar başarıyla güncellendi.",
+      );
     } catch (err: unknown) {
       setStatusMessage("Hata: " + ((err instanceof Error ? err.message : "Hata") || "Kaydedilemedi."));
     } finally {
@@ -94,11 +102,12 @@ export function SponsorsEditor() {
     const temp = list[index];
     list[index] = list[targetIndex];
     list[targetIndex] = temp;
-    // Pozisyonları güncelle
-    list.forEach((item, i) => {
-      item.position = (i + 1) * 10;
-    });
-    setData({ ...data, sponsors: list });
+    // Pozisyonları güncelle (immutable)
+    const reindexed = list.map((item, i) => ({
+      ...item,
+      position: (i + 1) * 10,
+    }));
+    setData({ ...data, sponsors: reindexed });
   }
 
   if (loading) return <div className={styles.loadingState}>Yükleniyor...</div>;

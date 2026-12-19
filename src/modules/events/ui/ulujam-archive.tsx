@@ -2,7 +2,7 @@ import Image from "next/image";
 import { DEFAULT_LOCALE, type Locale } from "../../../i18n/config.ts";
 import { getTranslator } from "../../../i18n/translate.ts";
 import type { ArchiveFields } from "../../site-settings/domain/archives";
-import { sanitizeMediaSrc } from "../../media/domain/sanitize-src";
+import { sanitizeHref, sanitizeMediaSrc } from "../../../lib/ui/sanitize-src.ts";
 export function UlujamArchive({
   archive,
   locale = DEFAULT_LOCALE,
@@ -82,15 +82,18 @@ export function UlujamArchive({
                   <h3>{game.title}</h3>
                   {game.team && <p>{game.team}</p>}
                   {game.description && <p>{game.description}</p>}
-                  {game.itchUrl ? (
-                    <a
-                      href={game.itchUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {t("ulujam.openGameOnItch", { title: game.title })}
-                    </a>
-                  ) : null}
+                  {(() => {
+                    const safeUrl = sanitizeHref(game.itchUrl);
+                    return safeUrl ? (
+                      <a
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {t("ulujam.openGameOnItch", { title: game.title })}
+                      </a>
+                    ) : null;
+                  })()}
                 </article>
               );
             })}

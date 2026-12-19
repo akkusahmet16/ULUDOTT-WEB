@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useTranslator } from "../../../i18n/client.tsx";
+import { isSafeGoogleWalletUrl } from "../../../lib/ui/sanitize-src.ts";
 export function GoogleAction({ cardToken }: { cardToken: string }) {
   const t = useTranslator();
   const [busy, setBusy] = useState(false),
@@ -11,7 +12,7 @@ export function GoogleAction({ cardToken }: { cardToken: string }) {
     setError("");
     setUrl(null);
     try {
-      const csrf = await fetch("/api/admin/csrf", { cache: "no-store" });
+      const csrf = await fetch("/api/forms/csrf", { cache: "no-store" });
       if (!csrf.ok) throw Error();
       const { csrfToken } = await csrf.json();
       const response = await fetch(
@@ -23,12 +24,7 @@ export function GoogleAction({ cardToken }: { cardToken: string }) {
         },
       );
       const data = await response.json();
-      if (
-        !response.ok ||
-        typeof data.url !== "string" ||
-        !data.url.startsWith("https://pay.google.com/gp/v/save/")
-      )
-        throw Error();
+      if (!response.ok || !isSafeGoogleWalletUrl(data.url)) throw Error();
       setUrl(data.url);
     } catch {
       setError(t("cards.googleCreateError"));

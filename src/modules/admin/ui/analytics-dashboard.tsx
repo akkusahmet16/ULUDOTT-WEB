@@ -1,34 +1,70 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import type { AnalyticsSummary } from "../application/analytics-service";
 import { formatDateTime } from "../../../i18n/format.ts";
+import { buildCsvDocument } from "../../../lib/ui/csv.ts";
 import styles from "./analytics-dashboard.module.css";
 
 export function AnalyticsDashboard() {
   const [days, setDays] = useState<number>(30);
   const [data, setData] = useState<AnalyticsSummary | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"pages" | "sources" | "devices" | "events">("pages");
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const abortRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef<number>(0);
 
   const loadData = useCallback(async (selectedDays: number) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++requestSeqRef.current;
+
     setLoading(true);
+    setError(null);
     try {
-      const res = await fetch(`/api/admin/analytics?days=${selectedDays}`);
-      if (res.ok) {
-        const json: AnalyticsSummary = await res.json();
-        setData(json);
+      const res = await fetch(`/api/admin/analytics?days=${encodeURIComponent(String(selectedDays))}`, {
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      if (seq !== requestSeqRef.current) return;
+      if (!res.ok) {
+        const isJson = res.headers.get("content-type")?.includes("application/json");
+        const body = isJson ? await res.json().catch(() => null) : null;
+        const msg =
+          body && typeof body.error === "string"
+            ? body.error
+            : `Analitik verileri yüklenemedi (HTTP ${res.status}).`;
+        setError(msg);
+        return;
       }
+      const isJson = res.headers.get("content-type")?.includes("application/json");
+      if (!isJson) {
+        setError("Sunucudan beklenmeyen bir yanıt alındı.");
+        return;
+      }
+      const json: AnalyticsSummary = await res.json();
+      if (seq !== requestSeqRef.current) return;
+      setData(json);
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (seq !== requestSeqRef.current) return;
       console.error("Failed to load analytics:", err);
+      setError("Analitik verileri yüklenirken bir ağ hatası oluştu.");
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    loadData(days);
+    void loadData(days);
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [days, loadData]);
 
   const handleExportCsv = () => {
@@ -63,14 +99,15 @@ export function AnalyticsDashboard() {
       ...data.devices.map((d) => [d.name, String(d.count), `%${d.percentage}`]),
     ];
 
-    const csvContent = rows.map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(",")).join("\n");
+    const csvContent = buildCsvDocument(rows);
     const blob = new Blob(["\uFEFF" + csvContent], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
+    a.rel = "noopener";
     a.download = `uludott-analitik-${days}gun-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   if (loading && !data) {
@@ -161,6 +198,12 @@ export function AnalyticsDashboard() {
           </button>
         </div>
       </header>
+
+      {error && (
+        <div role="alert" className={styles.sectionBox} style={{ borderColor: "var(--coral)", color: "var(--coral)" }}>
+          {error}
+        </div>
+      )}
 
       {/* 6 Ana Metrik Kartı */}
       <div className={styles.metricsGrid}>

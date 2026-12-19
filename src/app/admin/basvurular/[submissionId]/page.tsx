@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { redirect, notFound } from "next/navigation";
 import Link from "next/link";
+import { ZodError } from "zod";
 import { resolveSession, SESSION_COOKIE } from "../../../../lib/auth/session";
 import { getSubmission } from "../../../../modules/forms/application/submission-admin";
 import { SubmissionDetail } from "../../../../modules/forms/ui/submission-detail";
@@ -16,8 +17,15 @@ export default async function Page({
   let submission;
   try {
     submission = await getSubmission(s.actor, (await params).submissionId);
-  } catch {
-    notFound();
+  } catch (e) {
+    if (
+      e instanceof ZodError ||
+      (e instanceof Error &&
+        (e.message === "Başvuru bulunamadı" || e.message === "Form bulunamadı"))
+    ) {
+      notFound();
+    }
+    throw e;
   }
   return (
     <main>
